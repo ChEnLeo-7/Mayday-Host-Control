@@ -1,4 +1,4 @@
-# 更好的房主管理 · Better Host Management
+# 更好的房主管理 · Better Host Management （支持正式版）
 
 > Mayday Airways 的房主增强模组：房间设置、玩家管理、举报黑名单、物品与航段工具，全部收在一个面板里。
 
