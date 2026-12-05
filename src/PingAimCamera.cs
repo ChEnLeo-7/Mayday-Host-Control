@@ -1,6 +1,6 @@
 using System;
 using HarmonyLib;
-using Il2CppMayday.Players;
+using Mayday.Players;
 using UnityEngine;
 
 namespace MaydayHostControl
@@ -24,13 +24,13 @@ namespace MaydayHostControl
         // 不碰 PingAim.Resolve 的参数，也不重写发送流程：
         // 在 SendPing 执行期间把本地玩家的 ViewTransform 临时指向 Mod 相机，
         // 原版就会用相机的位置/朝向做射线解算；其余冷却、击晕、音效、标签、贴地全部原样保留。
-        [HarmonyPatch(typeof(Il2CppMayday.Players.PlayerEmotes), "SendPing")]
+        [HarmonyPatch(typeof(Mayday.Players.PlayerEmotes), "SendPing")]
         internal static class PingCameraTransformPatch
         {
             [ThreadStatic] private static Transform SavedViewTransform;
             [ThreadStatic] private static bool Swapped;
 
-            private static void Prefix(Il2CppMayday.PlayerNet net)
+            private static void Prefix(Mayday.PlayerNet net)
             {
                 SavedViewTransform = null;
                 Swapped = false;
@@ -51,18 +51,19 @@ namespace MaydayHostControl
                 }
             }
 
-            private static void Postfix(Il2CppMayday.PlayerNet net, Il2CppMayday.Players.PingAim.Kind __result, bool send)
+            // 官方 1.x 把 PingAim 及其嵌套 Kind 收了可见性，这里不再读取返回值（原用途只是日志）。
+            private static void Postfix(Mayday.PlayerNet net, bool send)
             {
-                LogEvent("ping-send", "kind=" + __result + " send=" + send + " swapped=" + Swapped);
+                LogEvent("ping-send", "send=" + send + " swapped=" + Swapped);
                 Restore(net);
             }
 
-            private static void Finalizer(Il2CppMayday.PlayerNet net)
+            private static void Finalizer(Mayday.PlayerNet net)
             {
                 Restore(net);
             }
 
-            private static void Restore(Il2CppMayday.PlayerNet net)
+            private static void Restore(Mayday.PlayerNet net)
             {
                 if (!Swapped) return;
                 Swapped = false;
@@ -76,7 +77,7 @@ namespace MaydayHostControl
         }
 
         // --- 临时诊断日志：用来确认 ping 走到哪一步，定位完可删 ---
-        [HarmonyPatch(typeof(Il2CppMayday.Players.PlayerSync), "OwnerPing")]
+        [HarmonyPatch(typeof(Mayday.Players.PlayerSync), "OwnerPing")]
         internal static class PingOwnerProbe
         {
             private static void Prefix(Vector3 scenePos, string label)
@@ -85,7 +86,7 @@ namespace MaydayHostControl
             }
         }
 
-        [HarmonyPatch(typeof(Il2CppMayday.Players.PlayerSync), "RpcPing")]
+        [HarmonyPatch(typeof(Mayday.Players.PlayerSync), "RpcPing")]
         internal static class PingRpcProbe
         {
             private static void Prefix(string label)
@@ -94,7 +95,7 @@ namespace MaydayHostControl
             }
         }
 
-        [HarmonyPatch(typeof(Il2CppMayday.UI.PingWidget), "Add")]
+        [HarmonyPatch(typeof(Mayday.UI.PingWidget), "Add")]
         internal static class PingWidgetProbe
         {
             private static void Prefix(string label)
@@ -108,14 +109,14 @@ namespace MaydayHostControl
 
         // 同一状态下把原版 HandlePing 关掉，避免“原版也发一次 + 手动再发一次”；
         // 只有在输入确实被屏蔽（Blocked=true）时才关，Blocked=false 时仍交给原版。
-        [HarmonyPatch(typeof(Il2CppMayday.Players.PlayerEmotes), "HandlePing")]
+        [HarmonyPatch(typeof(Mayday.Players.PlayerEmotes), "HandlePing")]
         internal static class CameraFlyHandlePingGate
         {
             private static bool Prefix()
             {
                 if (!CameraFlyActive) return true;
                 if (CameraFlyPlayerControls != null && CameraFlyPlayerControls.Value) return true;
-                return !Il2CppMayday.GameInput.Blocked;
+                return !Mayday.GameInput.Blocked;
             }
         }
 
@@ -141,19 +142,19 @@ namespace MaydayHostControl
                     CameraFlyPingDown = false;
                     return;
                 }
-                if (!Il2CppMayday.GameInput.Blocked)
+                if (!Mayday.GameInput.Blocked)
                 {
                     // 游戏输入没被屏蔽时也交给原版
                     CameraFlyPingDown = false;
                     return;
                 }
-                if (GuiVisible || BroadcastChatOpen || GuiShortcutCapture || GuiClosing || NativeUiBlocksGameplay())
+                if (GuiVisible || GuiShortcutCapture || GuiClosing || NativeUiBlocksGameplay())
                 {
                     CameraFlyPingDown = false;
                     return;
                 }
 
-                var down = (NativeInput.GetAsyncKeyState(0x04) & 0x8000) != 0 || Il2CppMayday.GameInput.PingDown;
+                var down = (NativeInput.GetAsyncKeyState(0x04) & 0x8000) != 0 || Mayday.GameInput.PingDown;
                 var pressed = down && !CameraFlyPingDown;
                 CameraFlyPingDown = down;
                 if (!pressed || Time.time < NextCameraFlyPingAt) return;
@@ -166,13 +167,11 @@ namespace MaydayHostControl
                 var sync = rig.Sync;
                 if (sync == null) return;
 
-                var held = net.Inventory != null ? net.Inventory.Held : null;
-                var kind = Il2CppMayday.Players.PingAim.Resolve(cam.transform.position, cam.transform.forward, 60f, rig.transform, held, out var point, out var label);
-                if (kind == Il2CppMayday.Players.PingAim.Kind.None) return;
-
-                sync.OwnerPing(point, label);
+                // 官方 1.x 收起 PingAim 且删除 PlayerSync.OwnerPing：改由官方 SendPing 发出标点，
+                // 期间本文件的 Prefix 会把玩家视点临时指向 Mod 相机，射线仍从相机出发。
+                if (!TrySendOfficialPing(net, sync)) return;
                 NextCameraFlyPingAt = Time.time + 0.35f;
-                LogEvent("ping-camera", "cam=" + cam.name + " manual=true kind=" + kind);
+                LogEvent("ping-camera", "cam=" + cam.name + " manual=true");
             }
             catch (Exception e)
             {

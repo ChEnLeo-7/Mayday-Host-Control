@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)]
     [string]$Game
@@ -29,8 +29,34 @@ Remove-Item -LiteralPath $tempZip -Force -ErrorAction SilentlyContinue
 Remove-Item -LiteralPath $package -Force -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force -Path (Join-Path $stage 'Mods') | Out-Null
 Copy-Item -LiteralPath $manifestPath -Destination (Join-Path $stage 'manifest.json')
-Copy-Item -LiteralPath (Join-Path $root 'src\bin\Release\net6.0\Mayday.HostControl.dll') -Destination (Join-Path $stage 'Mods\Mayday.HostControl.dll')
-Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $tempZip -CompressionLevel Optimal
+Copy-Item -LiteralPath (Join-Path $root 'src\bin\Release\Mayday.HostControl.dll') -Destination (Join-Path $stage 'Mods\Mayday.HostControl.dll')
+
+# 包内条目名必须是正斜杠（ZIP 规范 + 管理器校验），Compress-Archive 在 Windows 上会写反斜杠。
+Add-Type -AssemblyName System.IO.Compression
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$entries = @(
+    @{ Source = (Join-Path $stage 'manifest.json'); Name = 'manifest.json' },
+    @{ Source = (Join-Path $stage 'Mods\Mayday.HostControl.dll'); Name = 'Mods/Mayday.HostControl.dll' }
+)
+foreach ($e in $entries) {
+    if ([System.IO.Path]::GetFileName($e.Name) -ne [System.IO.Path]::GetFileName($e.Source)) { throw "条目名不匹配：$($e.Name)" }
+}
+$stream = [System.IO.File]::Open($tempZip, [System.IO.FileMode]::Create)
+try {
+    $archive = New-Object System.IO.Compression.ZipArchive($stream, [System.IO.Compression.ZipArchiveMode]::Create)
+    try {
+        foreach ($e in $entries) {
+            if ($e.Name.Contains('\') -or $e.Name.Contains('..')) { throw "非法条目名：$($e.Name)" }
+            $entry = $archive.CreateEntry($e.Name, [System.IO.Compression.CompressionLevel]::Optimal)
+            $entryStream = $entry.Open()
+            try {
+                $bytes = [System.IO.File]::ReadAllBytes($e.Source)
+                $entryStream.Write($bytes, 0, $bytes.Length)
+            } finally { $entryStream.Dispose() }
+        }
+    } finally { $archive.Dispose() }
+} finally { $stream.Dispose() }
+Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue
 Move-Item -LiteralPath $tempZip -Destination $package
 $hash = Get-FileHash -LiteralPath $package -Algorithm SHA256
 Write-Host "Version: $version" -ForegroundColor Green

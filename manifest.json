@@ -1,6 +1,7 @@
-{
+﻿{
   "schemaVersion": 1,
   "id": "mayday-host-control",
   "name": "更好的房主管理",
-  "version": "0.6.0"
+  "version": "1.2.0"
 }
+

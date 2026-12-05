@@ -1,11 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using Il2CppInterop.Runtime;
-using Il2CppInterop.Runtime.InteropTypes.Arrays;
-using Il2CppMayday;
-using Il2CppMayday.UI;
-using Il2CppTMPro;
+using Mayday;
+using Mayday.UI;
+using TMPro;
 using UnityEngine;
 using UnityEngine.EventSystems;
 using UnityEngine.UI;
@@ -22,29 +20,25 @@ namespace MaydayHostControl
             public string Id;
             public string NameKey;
             public string Name;
-            public Il2CppMayday.ItemCategory Category;
+            public Mayday.ItemCategory Category;
             public bool Implemented;
             public bool Special;
         }
 
         private sealed class ItemTileView
         {
-            public Image Bg;
+            public UIButton Button;
+            public TMP_Text Name;
             public TMP_Text Check;
             public TMP_Text Favorite;
-            public RectTransform Root;
-            public TMP_Text Name;
-            public Outline StateOutline;
-            public GameObject Hit;
         }
 
         private static readonly List<ItemEntry> ItemEntries = new();
         private static readonly List<GrantTarget> ItemTargets = new();
         private static readonly Dictionary<string, ItemTileView> ItemTileViews = new();
-        private static string ItemTileHoveredId;
         private static EventSystem ItemTileEventSystem;
         private static PointerEventData ItemTilePointer;
-        private static Il2CppSystem.Collections.Generic.List<RaycastResult> ItemTileRaycastHits;
+        private static System.Collections.Generic.List<RaycastResult> ItemTileRaycastHits;
         private static readonly List<UIButton> ItemHoverButtons = new();
         private static UIButton ItemPointerButton;
         private static UISelector ItemPointerSelector;
@@ -58,12 +52,15 @@ namespace MaydayHostControl
         private static Image ItemDockFavoriteEmptyIcon;
         private static Image ItemDockFavoriteFullIcon;
         private static UIButton ItemDeliverySettingsButton;
+        private static RectTransform ItemDeliveryFooterSpacer;
         private static RectTransform ItemDestHighlight;
 
         private static bool ItemCatalogBuilt;
         private static string ItemSearchText = string.Empty;
         private static string ItemCategoryFilter = string.Empty;
         private static bool ItemSearchDirty;
+        private static bool ItemIdSearchDirty;
+        private static float ItemIdSearchDue;
         private static float ItemSearchDue;
         private static int ItemQuantity = 1;
         private static int ItemDestination;
@@ -85,8 +82,6 @@ namespace MaydayHostControl
         private const float ItemColumnGap = 8f;
         private const float ItemRowGap = 5f;
         private const float ItemHoverDarken = 0.07f;
-        // Category chips keep the same ink tint as the rest of the page but a little deeper.
-        private const float ItemChipHoverDarken = 0.12f;
         private static readonly List<RectTransform> ItemGridRows = new();
         private static ScrollRect ItemGridScroll;
         private static RectTransform ItemSearchRow;
@@ -106,11 +101,6 @@ namespace MaydayHostControl
         private static TMP_InputField ItemIdPopupInput;
         private static TMP_Text ItemDeliverySummaryLabel;
         private static TMP_InputField ItemDeliveryQtyInput;
-        private static Image DeliveryQuantityMinusHighlight;
-        private static Image DeliveryQuantityInputHighlight;
-        private static Image DeliveryQuantityPlusHighlight;
-        private static Image DeliveryDestinationPrevHighlight;
-        private static Image DeliveryDestinationNextHighlight;
         private static TMP_Text ItemDeliveryCopyHint;
         private static float ItemDeliveryCopyUntil;
         private static UIButton ItemDeliveryTargetButton;
@@ -141,24 +131,22 @@ namespace MaydayHostControl
             float x, float y, float width, float height, Action action, float fontSize)
         {
             var button = UIF.Button(parent, name, label, NativeAction(action), style, width, height,
-                new Il2CppSystem.Nullable<GlyphId>(), -1f, -1f);
+                new GlyphId?(), fontSize, -1f);
             UIF.At(button.GetComponent<RectTransform>(), UIF.TopLeft, new Vector2(x, -y), new Vector2(width, height));
             UIF.LE(button.gameObject, width, height, 0f, 0f, width, height);
-            button.hoverScale = 1f;
-            var text = button.GetComponentInChildren<TMP_Text>();
-            if (text != null)
-            {
-                text.enableAutoSizing = false;
-                text.fontSize = fontSize;
-                text.fontSizeMax = fontSize;
-                text.fontSizeMin = fontSize;
-                text.enableWordWrapping = true;
-                text.overflowMode = TextOverflowModes.Overflow;
-                text.margin = new Vector4(8f, 2f, 8f, 2f);
-            }
-            foreach (var shadow in button.GetComponentsInChildren<UnityEngine.UI.Shadow>(true)) shadow.enabled = false;
             TrackItemHoverButton(button);
             return button;
+        }
+
+        // Business accents remain explicit; native hover, press, ring and motion stay factory-owned.
+        private static void SetItemActionColors(UIButton button, Color background, Color foreground)
+        {
+            if (button == null) return;
+            button.bgNormal = background;
+            button.bgSelected = background;
+            button.fgNormal = foreground;
+            button.fgSelected = foreground;
+            button.Snap();
         }
 
         private static void TrackItemHoverButton(UIButton button)
@@ -172,7 +160,7 @@ namespace MaydayHostControl
         {
             var text = button.GetComponentInChildren<TMP_Text>();
             return text == null ? minimum : Mathf.Max(minimum,
-                Mathf.Ceil(text.GetPreferredValues(text.text, float.PositiveInfinity, float.PositiveInfinity).x + padding));
+                Mathf.Ceil(text.GetPreferredValues(text.text, 3.4028235E+38f, 3.4028235E+38f).x + padding));
         }
 
         private static void PlaceItemButton(UIButton button, float x, float y, float width, float height)
@@ -195,7 +183,7 @@ namespace MaydayHostControl
             RefreshItemNames(Loc.LanguageCodes[Loc.CurrentIndex]);
             BuildItemTargets();
             EnsureItemFavoritesHeaderButton();
-            BuildItemSpacer(16f);
+            BuildItemSpacer(10f);
 
             if (ItemEntries.Count == 0)
             {
@@ -216,9 +204,9 @@ namespace MaydayHostControl
             else
             {
                 BuildItemSearchRow();
-                BuildItemSpacer(12f);
+                BuildItemSpacer(6f);
                 BuildItemChipsRow();
-                BuildItemSpacer(12f);
+                BuildItemSpacer(6f);
                 ItemSearchFocusClearAt = Time.unscaledTime + 0.05f;
             }
 
@@ -240,10 +228,10 @@ namespace MaydayHostControl
                 return;
             }
             ItemFavoritesHeaderButton = ItemTextButton(GuiCardRoot, "ItemFavoritesHeader",
-                "☆  " + Loc.T("Favorites"), ButtonStyle.Secondary, 988f, 22f, 160f, 40f,
-                ShowItemFavoritesPage, 16f);
+                "☆  " + Loc.T("Favorites"), ButtonStyle.Secondary, 930f, 30f, 160f, 52f,
+                ShowItemFavoritesPage, UITheme.SizeBody);
             var width = ItemButtonWidth(ItemFavoritesHeaderButton, 96f);
-            PlaceItemButton(ItemFavoritesHeaderButton, 1148f - width, 22f, width, 40f);
+            PlaceItemButton(ItemFavoritesHeaderButton, 1082f - width, 30f, width, 52f);
             SetFavoritePageButtonStyle();
         }
 
@@ -258,10 +246,10 @@ namespace MaydayHostControl
             {
                 text.text = label;
                 var width = ItemButtonWidth(ItemFavoritesHeaderButton, 96f);
-                PlaceItemButton(ItemFavoritesHeaderButton, 1148f - width, 22f, width, 40f);
+                PlaceItemButton(ItemFavoritesHeaderButton, 1082f - width, 30f, width, 52f);
             }
             ItemFavoritesHeaderButton.SetSelected(selected);
-            SetPlayerActionColors(ItemFavoritesHeaderButton,
+            SetItemActionColors(ItemFavoritesHeaderButton,
                 selected ? UITheme.TealDk : UITheme.PaperDk,
                 selected ? Color.white : UITheme.Ink);
         }
@@ -314,7 +302,7 @@ namespace MaydayHostControl
             var back = ItemTextButton(row, "ItemFavoritesBack", "< " + Loc.T("Items"), ButtonStyle.Ghost,
                 0f, 1f, 120f, 30f, ShowItemPage, UITheme.SizeSmall);
             PlaceItemButton(back, 0f, 1f, ItemButtonWidth(back), 30f);
-            SetPlayerActionColors(back, new Color(0f, 0f, 0f, 0f), UITheme.Ink);
+            SetItemActionColors(back, new Color(0f, 0f, 0f, 0f), UITheme.Ink);
 
             // The favorites title is already carried by the tab row and the header button, so the page
             // header only needs a back control on the left and the saved count on the right.
@@ -362,12 +350,12 @@ namespace MaydayHostControl
         private static void BuildItemTargets()
         {
             ItemTargets.Clear();
-            Il2CppMayday.PlayerNet host = null;
-            var local = Il2CppMirror.NetworkServer.localConnection;
-            if (local != null && local.identity != null) host = local.identity.GetComponent<Il2CppMayday.PlayerNet>();
+            Mayday.PlayerNet host = null;
+            var local = Mirror.NetworkServer.localConnection;
+            if (local != null && local.identity != null) host = local.identity.GetComponent<Mayday.PlayerNet>();
             if (host == null)
             {
-                var all = Il2CppMayday.PlayerNet.All;
+                var all = Mayday.PlayerNet.All;
                 if (all != null)
                 {
                     for (var i = 0; i < all.Count; i++)
@@ -377,8 +365,8 @@ namespace MaydayHostControl
                     }
                 }
             }
-            if (Il2CppMirror.NetworkServer.activeHost && host != null) ItemTargets.Add(new GrantTarget { Key = "host", Name = Loc.T("Host (local)"), Player = host });
-            foreach (var pair in Online.OrderBy(x => x.Key.connectionId))
+            if (Mirror.NetworkServer.activeHost && host != null) ItemTargets.Add(new GrantTarget { Key = "host", Name = Loc.T("Host (local)"), Player = host });
+            foreach (var pair in Online.Where(x => x.Value != null && x.Value.SteamId != 0).OrderBy(x => x.Key.connectionId))
             {
                 var player = GetLivePlayer(pair.Value.SteamId);
                 if (player == null || player == host) continue;
@@ -401,7 +389,7 @@ namespace MaydayHostControl
                 : new[] { "—" };
             var index = ItemTargets.FindIndex(x => x.Key == SelectedGrantSteamId);
             if (index < 0) index = 0;
-            UIF.Selector(control, "ItemTargetSelector", new Il2CppStringArray(names), index,
+            UIF.Selector(control, "ItemTargetSelector", (names), index,
                 NativeIntAction(value =>
                 {
                     if (value < 0 || value >= ItemTargets.Count) return;
@@ -418,28 +406,30 @@ namespace MaydayHostControl
         private static void BuildItemSearchRow()
         {
             ItemSearchRow = UIF.Rect("ItemSearchRow", GuiContent);
-            UIF.LE(ItemSearchRow.gameObject, -1f, 56f, 1f, 0f, -1f, 56f);
+            UIF.LE(ItemSearchRow.gameObject, -1f, 64f, 1f, 0f, -1f, 64f);
 
             ItemSearchInput = UIF.Input(ItemSearchRow, "ItemSearchInput", ItemSearchText,
                 Loc.T("Search by name or ID"), 48,
                 NativeStringAction(value =>
                 {
                     ItemSearchText = value ?? string.Empty;
+                    // 输入停顿 1.5s 后才搜索；回车立即搜索。失焦不再触发。
                     ItemSearchDirty = true;
-                    ItemSearchDue = Time.unscaledTime + 0.8f;
-                }), 1000f, 44f);
-            UIF.At(ItemSearchInput.GetComponent<RectTransform>(), UIF.TopLeft, new Vector2(0f, -6f), new Vector2(1000f, 44f));
-            ItemSearchInput.pointSize = UITheme.SizeSmall;
-            if (ItemSearchInput.textComponent != null) ItemSearchInput.textComponent.fontSize = UITheme.SizeSmall;
+                    ItemSearchDue = Time.unscaledTime + 1.5f;
+                }), 1000f, 52f);
+            ItemSearchInput.onSubmit.AddListener(_ => ApplyItemSearchNow());
+            UIF.At(ItemSearchInput.GetComponent<RectTransform>(), UIF.TopLeft, new Vector2(0f, -6f), new Vector2(1000f, 52f));
+            ItemSearchInput.pointSize = UITheme.SizeBody;
+            if (ItemSearchInput.textComponent != null) ItemSearchInput.textComponent.fontSize = UITheme.SizeBody;
             var searchPlaceholder = ItemSearchInput.placeholder as TMP_Text;
-            if (searchPlaceholder != null) searchPlaceholder.fontSize = UITheme.SizeSmall;
+            if (searchPlaceholder != null) searchPlaceholder.fontSize = UITheme.SizeBody;
 
             var idToggle = ItemTextButton(ItemSearchRow, "ItemIdToggle", Loc.T("By ID"), ButtonStyle.Ghost,
-                0f, 8f, 80f, 40f, ShowItemIdPopup, 16f);
+                0f, 6f, 80f, 52f, ShowItemIdPopup, UITheme.SizeBody);
             var idToggleWidth = ItemButtonWidth(idToggle, 64f);
-            PlaceItemButton(idToggle, 1092f - idToggleWidth, 8f, idToggleWidth, 40f);
+            PlaceItemButton(idToggle, 1092f - idToggleWidth, 6f, idToggleWidth, 52f);
             ItemSearchInput.GetComponent<RectTransform>().SetSizeWithCurrentAnchors(RectTransform.Axis.Horizontal, 1080f - idToggleWidth);
-            SetPlayerActionColors(idToggle, new Color(0f, 0f, 0f, 0f), UITheme.InkSoft);
+            SetItemActionColors(idToggle, new Color(0f, 0f, 0f, 0f), UITheme.InkSoft);
         }
 
         private static void BuildItemIdRow()
@@ -468,9 +458,9 @@ namespace MaydayHostControl
             if (idPlaceholder != null) idPlaceholder.fontSize = UITheme.SizeSmall;
 
             var use = ItemTextButton(ItemIdRow, "ItemIdUse", Loc.T("Use"), ButtonStyle.Secondary,
-                0f, 9f, 80f, 38f, ApplyItemIdInput, UITheme.SizeSmall * 0.85f);
+                0f, 9f, 80f, 38f, ApplyItemIdInput, UITheme.SizeTiny);
             var cancel = ItemTextButton(ItemIdRow, "ItemIdCancel", Loc.T("Cancel"), ButtonStyle.Ghost,
-                0f, 9f, 80f, 38f, () => ShowItemIdRow(false), UITheme.SizeSmall * 0.85f);
+                0f, 9f, 80f, 38f, () => ShowItemIdRow(false), UITheme.SizeTiny);
             var cancelWidth = ItemButtonWidth(cancel, 64f);
             var useWidth = ItemButtonWidth(use, 64f);
             var useX = 1092f - cancelWidth - useWidth - 8f;
@@ -499,6 +489,15 @@ namespace MaydayHostControl
             }
         }
 
+        // 按 ID 弹窗提交：回车或输入停顿 1.5s 后应用，失焦不再触发。
+        private static void CommitItemIdPopup()
+        {
+            ItemIdSearchDirty = false;
+            var idValue = ItemIdPopupInput != null ? ItemIdPopupInput.text : string.Empty;
+            ApplyItemId(idValue);
+            CloseItemPopup();
+        }
+
         private static void ApplyItemIdInput()
         {
             ApplyItemId(ItemIdInput != null ? ItemIdInput.text : string.Empty);
@@ -524,45 +523,61 @@ namespace MaydayHostControl
 
         private static void BuildItemChipsRow()
         {
-            var row = UIF.Rect("ItemChipsRow", GuiContent);
-            UIF.LE(row.gameObject, -1f, 40f, 1f, 0f, -1f, 40f);
+            var scroll = UIF.Scroll(GuiContent, "ItemChipsRow", out var content, pad: UIF.Pad(0));
+            UIF.LE(scroll.gameObject, -1f, 58f, 1f, 0f, -1f, 58f);
+            scroll.horizontal = true;
+            scroll.vertical = false;
+            scroll.movementType = ScrollRect.MovementType.Clamped;
+            scroll.scrollSensitivity = 30f;
+            if (scroll.verticalScrollbar != null) scroll.verticalScrollbar.gameObject.SetActive(false);
+            UIF.Stretch(scroll.viewport, 0f, 0f, 0f, 0f);
+            if (scroll.viewport.GetComponent<RectMask2D>() == null)
+                scroll.viewport.gameObject.AddComponent<RectMask2D>();
+            // UIF.Scroll creates a VerticalLayoutGroup. LayoutGroup disallows another layout group,
+            // even when disabled: give horizontal chips a fresh content root instead of mixing both.
+            var verticalContent = content;
+            content = UIF.Rect("HorizontalChipsContent", scroll.viewport);
+            scroll.content = content;
+            verticalContent.gameObject.SetActive(false);
+            UnityEngine.Object.Destroy(verticalContent.gameObject);
+            UIF.HLayout(content.gameObject, 4f, UIF.Pad(6, 6, 7, 7), TextAnchor.MiddleLeft,
+                true, true, false, false);
+            var fitter = content.GetComponent<ContentSizeFitter>();
+            if (fitter == null) fitter = content.gameObject.AddComponent<ContentSizeFitter>();
+            fitter.enabled = true;
+            fitter.horizontalFit = ContentSizeFitter.FitMode.PreferredSize;
+            fitter.verticalFit = ContentSizeFitter.FitMode.Unconstrained;
+            content.anchorMin = new Vector2(0f, 0f);
+            content.anchorMax = new Vector2(0f, 1f);
+            content.pivot = new Vector2(0f, 1f);
+            content.anchoredPosition = Vector2.zero;
+            content.sizeDelta = Vector2.zero;
             ItemChipButtons.Clear();
             ItemChipValues.Clear();
 
-            const float gap = 4f;
-            const float chipHeight = 32f;
-            var availableWidth = GuiContent != null ? GuiContent.rect.width : 1116f;
-            if (availableWidth <= 0f) availableWidth = 1116f;
-            var x = 0f;
-            var y = 4f;
             for (var i = 0; i < ItemChipDefinitions.Length; i++)
             {
                 var value = ItemChipDefinitions[i];
                 var captured = value;
                 var label = value.Length == 0 ? Loc.T("All") : ItemCategoryLabel(value);
-                var button = ItemTextButton(row, "ItemChip." + (value.Length == 0 ? "All" : value), label,
-                    ButtonStyle.Tab, 0f, 0f, 48f, chipHeight, () =>
+                var button = UIF.Button(content, "ItemChip." + (value.Length == 0 ? "All" : value), label,
+                    NativeAction(() =>
                     {
                         ItemCategoryFilter = captured;
                         UpdateItemChipStyles();
                         RefreshItemGrid();
-                    }, UITheme.SizeSmall);
-                var width = ItemButtonWidth(button, 64f, 56f);
-                RefreshItemChipPlate(button, false);
-                if (x > 0f && x + width > availableWidth)
-                {
-                    x = 0f;
-                    y += chipHeight + 4f;
-                }
-                PlaceItemButton(button, x, y, width, chipHeight);
+                        // 官方 UIButton 在 Highlighted/Selected 状态会给底色叠 Lerp(bgSelected, white, 0.12)，
+                        // 分类 chip 一直保持焦点就会像被一层白膜盖住；点完把焦点交还，让它回到实心青色。
+                        ReleaseItemChipFocus();
+                    }), ButtonStyle.Tab, 64f, 44f, new GlyphId?(), UITheme.SizeSmall, -1f);
+                var buttonLayout = button.GetComponent<HorizontalLayoutGroup>();
+                var padding = buttonLayout != null ? buttonLayout.padding.horizontal : 32f;
+                var width = ItemButtonWidth(button, 64f, padding);
+                UIF.LE(button.gameObject, width, 44f, 0f, 0f, width, 44f);
+                TrackItemHoverButton(button);
                 ItemChipButtons.Add(button);
                 ItemChipValues.Add(value);
-                x += width + gap;
             }
-            var rowHeight = y + chipHeight + 4f;
-            var layout = row.GetComponent<LayoutElement>();
-            layout.minHeight = layout.preferredHeight = rowHeight;
-
         }
 
         private static void UpdateItemChipStyles()
@@ -574,27 +589,23 @@ namespace MaydayHostControl
             }
         }
 
-        // The tab style re-applies its own 7% ink wash whenever the button is rebuilt or re-enabled,
-        // so the chip plate is asserted from the pointer refresh loop instead of only at build time.
-        private static void RefreshItemChipPlate(UIButton button, bool lit)
+        // 分类 chip 是“选中即筛选”的按钮，不需要长期持有键盘焦点：
+        // 交还焦点后 UIButton 从 Selected 状态回到 Normal，底色恢复为纯 bgSelected，也不再有选中环。
+        private static void ReleaseItemChipFocus()
         {
-            if (button == null) return;
-            var clear = new Color(0f, 0f, 0f, 0f);
-            button.bgNormal = clear;
-            button.bgHover = Color.Lerp(clear, UITheme.Ink, ItemChipHoverDarken);
-            button.bgPress = Color.Lerp(clear, UITheme.Ink, ItemChipHoverDarken * 1.3f);
-            button.bgDisabled = clear;
-            if (button.selected || button.Bg == null) return;
-            var plate = lit ? button.bgHover : clear;
-            if (button.Bg.color != plate) button.Bg.color = plate;
-        }
-
-        private static bool IsItemChipButton(UIButton button)
-        {
-            if (button == null) return false;
+            var eventSystem = EventSystem.current;
+            if (eventSystem == null) return;
+            var current = eventSystem.currentSelectedGameObject;
+            if (current == null) return;
             for (var i = 0; i < ItemChipButtons.Count; i++)
-                if (ItemChipButtons[i] == button) return true;
-            return false;
+            {
+                var chip = ItemChipButtons[i];
+                if (chip != null && chip.gameObject == current)
+                {
+                    eventSystem.SetSelectedGameObject(null);
+                    return;
+                }
+            }
         }
 
         private static void BuildItemGrid()
@@ -641,19 +652,28 @@ namespace MaydayHostControl
 
         private static void FitItemGrid()
         {
-            if (ItemGridScroll == null || ItemGridRoot == null || ItemDockDivider == null) return;
+            if (ItemGridScroll == null || ItemGridRoot == null || ItemDockDivider == null || GuiContent == null) return;
             var grid = ItemGridScroll.GetComponent<RectTransform>();
-            var gridTop = grid.TransformPoint(new Vector3(0f, grid.rect.yMax, 0f));
-            var dividerTop = ItemDockDivider.TransformPoint(new Vector3(0f, ItemDockDivider.rect.yMax, 0f));
-            var availableHeight = grid.InverseTransformPoint(gridTop).y - grid.InverseTransformPoint(dividerTop).y - ItemGridPadding;
-            if (availableHeight <= 0f) return;
-
-            var chromeHeight = ItemGridPadding * 2f + (ItemGridVisibleRows - 1) * ItemRowGap;
-            var tileHeight = Mathf.Clamp((availableHeight - chromeHeight) / ItemGridVisibleRows, 1f, ItemTileHeight);
-            var gridHeight = chromeHeight + ItemGridVisibleRows * tileHeight;
-            var viewportHeight = Mathf.Max(chromeHeight, gridHeight - ItemGridBottomSafetyInset);
+            // Measure in the shared content space: the grid's own height must not feed back into its budget.
+            var gridTop = GuiContent.InverseTransformPoint(grid.TransformPoint(new Vector3(0f, grid.rect.yMax, 0f))).y;
+            var dividerTop = GuiContent.InverseTransformPoint(ItemDockDivider.TransformPoint(
+                new Vector3(0f, ItemDockDivider.rect.yMax, 0f))).y;
+            var availableHeight = Mathf.Min(gridTop - GuiContent.rect.yMin,
+                gridTop - dividerTop - ItemGridPadding);
+            // 三行必须完整、第四行一点都不能露头：视口高度取“第三行底部”和“第四行顶部”之间的中点。
+            // 这些数值都由网格真实使用的 ItemGridPadding / ItemTileHeight / ItemRowGap 推出，
+            // 行数与字号变化（其他语言）时会自动跟着算。
+            var rowCount = ItemGridRows.Count;
+            var thirdRowBottom = ItemGridPadding + (ItemGridVisibleRows - 1) * (ItemTileHeight + ItemRowGap) + ItemTileHeight;
+            var fourthRowTop = ItemGridPadding + ItemGridVisibleRows * (ItemTileHeight + ItemRowGap);
+            var allRowsHeight = rowCount == 0 ? 48f : ItemGridPadding * 2f + rowCount * ItemTileHeight +
+                Mathf.Max(0, rowCount - 1) * ItemRowGap;
+            var desiredHeight = rowCount > ItemGridVisibleRows
+                ? Mathf.Floor((thirdRowBottom + fourthRowTop) * 0.5f)
+                : allRowsHeight;
+            var viewportHeight = Mathf.Min(desiredHeight, Mathf.Max(1f, availableHeight - ItemGridBottomSafetyInset));
             var element = grid.GetComponent<LayoutElement>();
-            if (!Mathf.Approximately(element.preferredHeight, viewportHeight))
+            if (element != null && !Mathf.Approximately(element.preferredHeight, viewportHeight))
             {
                 element.minHeight = element.preferredHeight = viewportHeight;
                 LayoutRebuilder.ForceRebuildLayoutImmediate(GuiContent);
@@ -662,15 +682,21 @@ namespace MaydayHostControl
             for (var index = 0; index < ItemGridRows.Count; index++)
             {
                 var row = ItemGridRows[index];
-                row.anchoredPosition = new Vector2(0f, -(ItemGridPadding + index * (tileHeight + ItemRowGap)));
-                row.sizeDelta = new Vector2(-2f * ItemGridPadding, tileHeight);
+                row.anchoredPosition = new Vector2(0f, -(ItemGridPadding + index * (ItemTileHeight + ItemRowGap)));
+                row.sizeDelta = new Vector2(-2f * ItemGridPadding, ItemTileHeight);
             }
             var rows = ItemGridRows.Count;
-            var contentHeight = ItemGridPadding * 2f + rows * tileHeight + Mathf.Max(0, rows - 1) * ItemRowGap;
-            // Content height follows the real row count: padding it up to the viewport height made the
-            // scroll view 4px taller than its viewport, so a useless scrollbar showed on short lists
-            // such as the favourites page.
-            ItemGridRoot.sizeDelta = new Vector2(0f, Mathf.Max(contentHeight, 1f));
+            var contentHeight = rows == 0 ? 48f : ItemGridPadding * 2f + rows * ItemTileHeight +
+                Mathf.Max(0, rows - 1) * ItemRowGap;
+            ItemGridRoot.sizeDelta = new Vector2(0f, contentHeight);
+        }
+
+        // 回车 / 1.5s 停顿后的立即搜索（blur 不再参与）。
+        private static void ApplyItemSearchNow()
+        {
+            if (ItemSearchInput != null) ItemSearchText = ItemSearchInput.text ?? string.Empty;
+            ItemSearchDirty = false;
+            RefreshItemGrid();
         }
 
         private static void RefreshItemGrid()
@@ -684,7 +710,6 @@ namespace MaydayHostControl
             }
             ItemTileViews.Clear();
             ItemGridRows.Clear();
-            ItemTileHoveredId = null;
 
             if (ItemGridScroll != null) ItemGridScroll.StopMovement();
             ItemGridRoot.anchoredPosition = Vector2.zero;
@@ -753,32 +778,23 @@ namespace MaydayHostControl
 
         private static void CreateItemTile(Transform parent, ItemEntry entry, int column)
         {
-            var stage = "panel-call";
+            var stage = "button-call";
             try
             {
-                var panel = UIF.Panel(parent, "ItemTile." + entry.Id, UITheme.PaperDk, 10f, false, false);
-                stage = "panel-root";
-                if (panel == null)
-                {
-                    Log?.LogError("[MaydayHostControl] item panel is null: " + entry.Id);
-                    return;
-                }
-                var visual = panel.Root;
-                if (visual == null)
-                {
-                    Log?.LogError("[MaydayHostControl] item panel root is null: " + entry.Id);
-                    return;
-                }
-                stage = "panel-layout";
+                var button = UIF.Button(parent, "ItemTile." + entry.Id, string.Empty,
+                    NativeAction(() => SelectItem(entry)), ButtonStyle.Secondary, 0f, ItemTileHeight,
+                    new GlyphId?(), UITheme.SizeSmall, -1f);
+                stage = "button-layout";
+                var visual = button.GetComponent<RectTransform>();
+                UIF.IgnoreLayout(button.gameObject);
                 visual.anchorMin = new Vector2(column / (float)ItemGridColumns, 0f);
                 visual.anchorMax = new Vector2((column + 1f) / ItemGridColumns, 1f);
                 visual.offsetMin = new Vector2(column * ItemColumnGap / ItemGridColumns, 0f);
                 visual.offsetMax = new Vector2(-(ItemGridColumns - 1 - column) * ItemColumnGap / ItemGridColumns, 0f);
-                stage = "panel-image";
-                var background = visual.GetComponent<Image>();
-                if (background == null) background = visual.GetComponentInChildren<Image>();
-                stage = "panel-ray";
-                if (background != null) background.raycastTarget = false;
+                // Keep item art independent of UIButton.Icon: native foreground transitions tint Icon.
+                if (button.Label != null) button.Label.gameObject.SetActive(false);
+                if (button.Bg != null) button.Bg.raycastPadding = Vector4.zero;
+                TrackItemHoverButton(button);
 
                 stage = "icon";
                 var sprite = GetItemIcon(entry.Id);
@@ -798,21 +814,9 @@ namespace MaydayHostControl
                     PositionItemTileIcon(fallback.Rect);
                 }
 
-                stage = "hit";
-                var hit = UIF.Rect("Hit", visual);
-                UIF.Stretch(hit);
-                UIF.IgnoreLayout(hit.gameObject);
-                hit.SetAsFirstSibling();
-                var hitGraphic = hit.gameObject.AddComponent<Image>();
-                hitGraphic.color = Color.clear;
-                hitGraphic.raycastTarget = true;
-                var hitButton = hit.gameObject.AddComponent<Button>();
-                hitButton.targetGraphic = hitGraphic;
-                hitButton.transition = Selectable.Transition.None;
-                hitButton.onClick.AddListener(new Action(() => SelectItem(entry)));
-
+                // The native background is the sole hit surface; drag events still bubble to ScrollRect.
                 stage = "name";
-                var name = NativeFlowText(visual, "Name", entry.Name, UITheme.SizeSmall * 0.82f, UITheme.InkSoft,
+                var name = NativeFlowText(visual, "Name", entry.Name, UITheme.SizeTiny, UITheme.InkSoft,
                     TextAlignmentOptions.Center, false);
                 NoRaycast(name);
                 name.Rect.anchorMin = new Vector2(0f, 0.09f);
@@ -840,15 +844,6 @@ namespace MaydayHostControl
                 UIF.At(favorite.Rect, new Vector2(1f, 1f), new Vector2(-4f, -8f), new Vector2(22f, 22f));
                 favorite.gameObject.SetActive(false);
 
-                var stateOutline = background != null ? background.gameObject.AddComponent<Outline>() : null;
-                if (stateOutline != null)
-                {
-                    stateOutline.effectColor = new Color(UITheme.Teal.r, UITheme.Teal.g, UITheme.Teal.b, 0.95f);
-                    stateOutline.effectDistance = new Vector2(2f, -2f);
-                    stateOutline.useGraphicAlpha = true;
-                    stateOutline.enabled = false;
-                }
-
                 if (entry.Special)
                 {
                     stage = "badge";
@@ -869,13 +864,10 @@ namespace MaydayHostControl
 
                 ItemTileViews[entry.Id] = new ItemTileView
                 {
-                    Bg = background,
+                    Button = button,
+                    Name = nameText,
                     Check = check.GetComponent<TMP_Text>(),
                     Favorite = favorite.GetComponent<TMP_Text>(),
-                    Root = visual,
-                    Name = nameText,
-                    StateOutline = stateOutline,
-                    Hit = hit.gameObject
                 };
             }
             catch (Exception e)
@@ -893,15 +885,10 @@ namespace MaydayHostControl
             icon.offsetMax = new Vector2(32f, 0f);
         }
 
-        private static void SetItemTileOutline(ItemTileView view, bool visible)
-        {
-            if (view?.StateOutline != null) view.StateOutline.enabled = visible;
-        }
-
         private static GameObject GetItemPointerHit()
         {
             var eventSystem = EventSystem.current;
-            if (!GuiVisible || GuiTab != ItemsTabIndex || BlacklistWindow != null ||
+            if (!GuiVisible || GuiTab != ItemsTabIndex ||
                 !Application.isFocused || eventSystem == null ||
                 !NativeInput.TryGetCursorPosition(out var position) ||
                 position.x < 0f || position.x >= Screen.width || position.y <= 0f || position.y > Screen.height)
@@ -911,7 +898,7 @@ namespace MaydayHostControl
             {
                 ItemTileEventSystem = eventSystem;
                 ItemTilePointer = new PointerEventData(eventSystem);
-                ItemTileRaycastHits = new Il2CppSystem.Collections.Generic.List<RaycastResult>();
+                ItemTileRaycastHits = new System.Collections.Generic.List<RaycastResult>();
             }
 
             // Resolve the topmost UI hit even when the input module has not sent PointerExit.
@@ -931,18 +918,6 @@ namespace MaydayHostControl
         {
             if (ItemHoverButtons.Count == 0 && (!GuiVisible || GuiTab != ItemsTabIndex)) return;
             var hit = GetItemPointerHit();
-            string hoveredId = null;
-            if (hit != null && ItemPopupRoot == null)
-            {
-                foreach (var pair in ItemTileViews)
-                {
-                    if (pair.Value.Hit != hit) continue;
-                    hoveredId = pair.Key;
-                    break;
-                }
-            }
-            SetItemTileHover(hoveredId);
-
             var hoveredButton = hit != null ? hit.GetComponentInParent<UIButton>() : null;
             if (hoveredButton != null && !ItemHoverButtons.Contains(hoveredButton)) hoveredButton = null;
             var hoveredSelector = hit != null ? hit.GetComponentInParent<UISelector>() : null;
@@ -959,119 +934,24 @@ namespace MaydayHostControl
                 eventSystem.SetSelectedGameObject(null);
                 selectedObject = eventSystem.currentSelectedGameObject;
             }
+            // Reconcile missing native exits (overlay, focus loss, scroll) through the public handler.
+            if (ItemPointerButton != null && ItemPointerButton != hoveredButton && ItemTilePointer != null)
+                ItemPointerButton.OnPointerExit(ItemTilePointer);
             ItemPointerButton = hoveredButton;
             ItemPointerSelector = hoveredSelector;
             for (var i = ItemHoverButtons.Count - 1; i >= 0; i--)
             {
                 var button = ItemHoverButtons[i];
-                if (button == null)
-                {
-                    ItemHoverButtons.RemoveAt(i);
-                    continue;
-                }
-                if (!button.isActiveAndEnabled) continue;
-                var interactable = button.IsInteractable();
-                var hovered = button == hoveredButton && interactable;
-                var focused = selectedObject == button.gameObject && interactable;
-                var highlightOnly = button == ItemQuantityMinusButton || button == ItemQuantityPlusButton ||
-                    (ItemDeliveryDestSelector != null &&
-                     (button == ItemDeliveryDestSelector.Prev || button == ItemDeliveryDestSelector.Next));
-                if (highlightOnly)
-                {
-                    var state = !interactable ? Selectable.SelectionState.Disabled :
-                        hovered ? Selectable.SelectionState.Highlighted :
-                        focused ? Selectable.SelectionState.Selected : Selectable.SelectionState.Normal;
-                    if (button.visual != state) button.DoStateTransition(state, true);
-                }
-                else if (!hovered && !focused && interactable)
-                {
-                    var restingState = button.selected ? Selectable.SelectionState.Selected : Selectable.SelectionState.Normal;
-                    if (button.visual != restingState) button.DoStateTransition(restingState, true);
-                }
-                // Late pointer refresh must not restore the hover ring disabled by the panel style.
-                if (button.Ring != null) button.Ring.enabled = false;
-                if (IsItemChipButton(button)) RefreshItemChipPlate(button, hovered || focused);
+                if (button == null) ItemHoverButtons.RemoveAt(i);
             }
-
-            if (ItemDeliveryDestSelector != null && ItemDeliveryDestSelector.Ring != null)
-                ItemDeliveryDestSelector.Ring.enabled = false;
-            RefreshDeliverySegmentHighlights(hit, hoveredButton);
-        }
-
-        private static void RefreshDeliverySegmentHighlights(GameObject hit, UIButton hoveredButton)
-        {
-            var input = ItemDeliveryQtyInput;
-            var inputHovered = input != null && hit != null && hit.GetComponentInParent<TMP_InputField>() == input;
-            SetDeliveryHighlight(DeliveryQuantityInputHighlight, inputHovered);
-            SetDeliveryButtonHighlight(DeliveryQuantityMinusHighlight, ItemQuantityMinusButton, hoveredButton);
-            SetDeliveryButtonHighlight(DeliveryQuantityPlusHighlight, ItemQuantityPlusButton, hoveredButton);
-            var selector = ItemDeliveryDestSelector;
-            SetDeliveryButtonHighlight(DeliveryDestinationPrevHighlight, selector != null ? selector.Prev : null, hoveredButton);
-            SetDeliveryButtonHighlight(DeliveryDestinationNextHighlight, selector != null ? selector.Next : null, hoveredButton);
-        }
-
-        private static void SetDeliveryButtonHighlight(Image image, UIButton button, UIButton hoveredButton)
-        {
-            SetDeliveryHighlight(image, button != null && button == hoveredButton && button.IsInteractable());
-        }
-
-        private static void SetDeliveryHighlight(Image image, bool visible)
-        {
-            if (image != null && image.enabled != visible) image.enabled = visible;
-        }
-
-        private static Image BuildDeliveryHighlight(Image background, float start, float end)
-        {
-            if (background == null || end <= start) return null;
-            var clip = UIF.Rect("SegmentHighlightClip", background.rectTransform);
-            clip.anchorMin = new Vector2(start, 0f);
-            clip.anchorMax = new Vector2(end, 1f);
-            clip.offsetMin = clip.offsetMax = Vector2.zero;
-            UIF.IgnoreLayout(clip.gameObject);
-            clip.SetAsFirstSibling();
-            clip.gameObject.AddComponent<RectMask2D>();
-
-            // Draw the same full-sized plate; crop it at the segment's straight edges.
-            var rect = UIF.Rect("SegmentHighlight", clip);
-            var span = end - start;
-            rect.anchorMin = new Vector2(-start / span, 0f);
-            rect.anchorMax = new Vector2((1f - start) / span, 1f);
-            rect.offsetMin = rect.offsetMax = Vector2.zero;
-            var image = rect.gameObject.AddComponent<Image>();
-            image.sprite = background.overrideSprite;
-            image.type = background.type;
-            image.pixelsPerUnitMultiplier = background.pixelsPerUnitMultiplier;
-            image.preserveAspect = background.preserveAspect;
-            image.fillCenter = background.fillCenter;
-            image.color = Color.Lerp(Color.clear, UITheme.Ink, ItemHoverDarken);
-            image.raycastTarget = false;
-            image.enabled = false;
-            return image;
-        }
-
-        private static void SetItemTileHover(string id)
-        {
-            if (string.Equals(ItemTileHoveredId, id, StringComparison.Ordinal)) return;
-            var previousId = ItemTileHoveredId;
-            ItemTileHoveredId = id;
-            if (previousId != null && ItemTileViews.TryGetValue(previousId, out var previous))
-                UpdateItemTileBackground(previousId, previous);
-            if (id != null && ItemTileViews.TryGetValue(id, out var current))
-                UpdateItemTileBackground(id, current);
         }
 
         private static bool IsItemTileSelected(string id) => string.IsNullOrEmpty(ItemCustomId) &&
             string.Equals(id, ItemSelectedId, StringComparison.Ordinal);
 
-        private static void UpdateItemTileBackground(string id, ItemTileView view)
+        private static void UpdateItemTileButtonSelection(string id, ItemTileView view)
         {
-            if (view.Bg == null) return;
-            if (IsItemTileSelected(id))
-                view.Bg.color = Color.Lerp(UITheme.PaperDk, UITheme.TealLt, 0.24f);
-            else if (string.Equals(id, ItemTileHoveredId, StringComparison.Ordinal))
-                view.Bg.color = Color.Lerp(UITheme.PaperDk, UITheme.Ink, ItemHoverDarken);
-            else
-                view.Bg.color = UITheme.PaperDk;
+            if (view.Button != null) view.Button.SetSelected(IsItemTileSelected(id));
         }
 
         private static void UpdateItemTileSelection()
@@ -1079,8 +959,8 @@ namespace MaydayHostControl
             foreach (var pair in ItemTileViews)
             {
                 var selected = IsItemTileSelected(pair.Key);
-                UpdateItemTileBackground(pair.Key, pair.Value);
-                SetItemTileOutline(pair.Value, selected);
+                UpdateItemTileButtonSelection(pair.Key, pair.Value);
+                if (pair.Value.Name != null) pair.Value.Name.color = selected ? Color.white : UITheme.InkSoft;
                 if (pair.Value.Check != null) pair.Value.Check.gameObject.SetActive(selected);
                 if (pair.Value.Favorite != null)
                     pair.Value.Favorite.gameObject.SetActive(!selected && IsFavorite(pair.Key));
@@ -1094,8 +974,6 @@ namespace MaydayHostControl
             ItemSelectedId = entry.Id;
             ItemSelectedEntry = entry;
             ItemSpecialArmed = false;
-            if (ItemTileViews.TryGetValue(entry.Id, out var view) && view.Root != null)
-                Il2CppMayday.UI.UITween.Punch(view.Root, 0.05f, 0.16f);
             UpdateItemTileSelection();
             UpdateItemDock();
         }
@@ -1112,21 +990,23 @@ namespace MaydayHostControl
 
         private static void BuildItemDock()
         {
-            if (GuiCardRoot == null) return;
+            if (GuiCardRoot == null || GuiFooterRoot == null) return;
 
             var line = UIF.Rect("ItemDockDivider", GuiCardRoot);
             var lineImage = line.gameObject.AddComponent<Image>();
             lineImage.color = UITheme.WithAlpha(UITheme.Ink, 0.10f);
             lineImage.raycastTarget = false;
-            UIF.At(line, UIF.TopLeft, new Vector2(32f, -724f), new Vector2(1116f, 1f));
+            UIF.At(line, UIF.TopLeft, new Vector2(32f, -702f), new Vector2(1116f, 1f));
             ItemDockDivider = line;
 
             ItemDockRoot = UIF.Rect("ItemDock", GuiCardRoot);
-            UIF.At(ItemDockRoot, UIF.TopLeft, new Vector2(32f, -732f), new Vector2(1116f, 64f));
+            UIF.At(ItemDockRoot, UIF.TopLeft, new Vector2(32f, -714f), new Vector2(1116f, 64f));
             var dock = ItemDockRoot;
+            UIF.HLayout(dock.gameObject, 12f, UIF.Pad(12, 0, 0, 0), TextAnchor.MiddleLeft,
+                true, true, false, false);
 
             ItemDockIconRoot = UIF.Rect("ItemDockIcon", dock);
-            UIF.At(ItemDockIconRoot, UIF.TopLeft, new Vector2(12f, -12f), new Vector2(40f, 40f));
+            UIF.LE(ItemDockIconRoot.gameObject, 40f, 40f, 0f, 0f, 40f, 40f);
             ItemDockIcon = ItemDockIconRoot.gameObject.AddComponent<Image>();
             ItemDockIcon.raycastTarget = false;
             ItemDockIcon.preserveAspect = true;
@@ -1137,10 +1017,19 @@ namespace MaydayHostControl
             UIF.At(fallback.Rect, UIF.TopLeft, Vector2.zero, new Vector2(40f, 40f));
             ItemDockIconFallback = fallback.GetComponent<TMP_Text>();
 
-            ItemDockName = NativeText(dock, "ItemDockName", string.Empty, UITheme.SizeBody, UITheme.Ink,
-                TextAlignmentOptions.Left, 64f, 4f, 216f, 30f, false).GetComponent<TMP_Text>();
-            ItemDockMeta = NativeText(dock, "ItemDockMeta", string.Empty, UITheme.SizeTiny, UITheme.InkSoft,
-                TextAlignmentOptions.Left, 64f, 34f, 216f, 20f, false).GetComponent<TMP_Text>();
+            var info = UIF.Rect("ItemDockInfo", dock);
+            UIF.LE(info.gameObject, 0f, 54f, 1f, 0f, 0f, 54f);
+            UIF.VLayout(info.gameObject, 0f, UIF.Pad(0), TextAnchor.MiddleLeft, true, true, false, false);
+            var name = NativeFlowText(info, "ItemDockName", string.Empty, UITheme.SizeBody, UITheme.Ink,
+                TextAlignmentOptions.Left, false);
+            var meta = NativeFlowText(info, "ItemDockMeta", string.Empty, UITheme.SizeTiny, UITheme.InkSoft,
+                TextAlignmentOptions.Left, false);
+            UIF.LE(name.gameObject, 0f, 30f, 1f, 0f, 0f, 30f);
+            UIF.LE(meta.gameObject, 0f, 20f, 1f, 0f, 0f, 20f);
+            NoRaycast(name);
+            NoRaycast(meta);
+            ItemDockName = name.GetComponent<TMP_Text>();
+            ItemDockMeta = meta.GetComponent<TMP_Text>();
             ItemDockName.enableAutoSizing = true;
             ItemDockName.fontSizeMax = UITheme.SizeBody;
             ItemDockName.fontSizeMin = UITheme.SizeSmall * 0.7f;
@@ -1152,31 +1041,27 @@ namespace MaydayHostControl
             ItemDockMeta.enableWordWrapping = false;
             ItemDockMeta.overflowMode = TextOverflowModes.Truncate;
 
-            ItemDockFavoriteButton = ItemTextButton(dock, "ItemDockFavorite", string.Empty, ButtonStyle.Ghost,
-                283f, 5f, 54f, 44f, ToggleSelectedFavorite, 20f);
-            if (ItemDockFavoriteButton.Ring != null) ItemDockFavoriteButton.Ring.enabled = false;
-            SetPlayerActionColors(ItemDockFavoriteButton, new Color(0f, 0f, 0f, 0f), UITheme.InkFaint);
-            BuildItemDockFavoriteGlyphs(dock);
+            ItemDockFavoriteButton = UIF.Button(dock, "ItemDockFavorite", string.Empty,
+                NativeAction(ToggleSelectedFavorite), ButtonStyle.Ghost, 54f, 44f,
+                new GlyphId?(), UITheme.SizeSmall, -1f);
+            UIF.LE(ItemDockFavoriteButton.gameObject, 54f, 44f, 0f, 0f, 54f, 44f);
+            TrackItemHoverButton(ItemDockFavoriteButton);
+            SetItemActionColors(ItemDockFavoriteButton, new Color(0f, 0f, 0f, 0f), UITheme.InkFaint);
+            BuildItemDockFavoriteGlyphs(ItemDockFavoriteButton.transform);
 
-            ItemDeliverySettingsButton = UIF.Button(GuiCardRoot, "ItemDeliverySettings", Loc.T("Delivery settings"),
-                NativeAction(ShowItemDeliveryPopup), ButtonStyle.Ghost, 360f, 48f,
-                new Il2CppSystem.Nullable<GlyphId>(GlyphId.Gear), -1f, -1f);
-            UIF.At(ItemDeliverySettingsButton.GetComponent<RectTransform>(), UIF.TopLeft,
-                new Vector2(48f, -802f), new Vector2(360f, 48f));
-            ItemDeliverySettingsButton.hoverScale = 1f;
+            ItemDeliverySettingsButton = UIF.Button(GuiFooterRoot, "ItemDeliverySettings", Loc.T("Delivery settings"),
+                NativeAction(ShowItemDeliveryPopup), ButtonStyle.Ghost, 0f, 48f,
+                new GlyphId?(GlyphId.Gear), -1f, -1f);
+            // 宽度不再拉满：由 FitItemDeliverySettingsWidth 按当前语言文案算，基准取“关闭面板”的实际宽度。
+            // 右边放一个弹性占位，把这个按钮钉在页脚左端，“关闭面板”仍在右端。
+            UIF.LE(ItemDeliverySettingsButton.gameObject, 0f, 48f, 0f, 0f, 0f, 48f);
+            ItemDeliverySettingsButton.transform.SetSiblingIndex(0);
+            ItemDeliveryFooterSpacer = UIF.Rect("ItemDeliveryFooterSpacer", GuiFooterRoot);
+            UIF.LE(ItemDeliveryFooterSpacer.gameObject, 0f, 1f, 1f, 0f, 0f, 1f);
+            ItemDeliveryFooterSpacer.SetSiblingIndex(1);
             TrackItemHoverButton(ItemDeliverySettingsButton);
             if (ItemDeliverySettingsButton.Bg != null) ItemDeliverySettingsButton.Bg.raycastTarget = true;
-            // No plate behind this entry: the gear glyph and the summary text stay one control
-            // and only their ink changes between idle and hover.
-            var deliveryNoBg = new Color(0f, 0f, 0f, 0f);
-            SetPlayerActionColors(ItemDeliverySettingsButton, deliveryNoBg, UITheme.InkSoft);
-            ItemDeliverySettingsButton.bgHover = deliveryNoBg;
-            ItemDeliverySettingsButton.bgPress = deliveryNoBg;
-            ItemDeliverySettingsButton.bgSelected = deliveryNoBg;
-            ItemDeliverySettingsButton.bgDisabled = deliveryNoBg;
-            ItemDeliverySettingsButton.fgHover = UITheme.Ink;
-            ItemDeliverySettingsButton.fgSelected = UITheme.InkSoft;
-            ItemDeliverySettingsButton.Snap();
+            SetItemActionColors(ItemDeliverySettingsButton, Color.clear, UITheme.InkSoft);
             ItemDeliverySummaryLabel = ItemDeliverySettingsButton.GetComponentInChildren<TMP_Text>();
             if (ItemDeliverySummaryLabel != null)
             {
@@ -1188,32 +1073,33 @@ namespace MaydayHostControl
                 ItemDeliverySummaryLabel.raycastTarget = false;
             }
 
-            ItemSpawnButton = ItemTextButton(dock, "ItemSpawn", Loc.T("Spawn {0}", ItemQuantity), ButtonStyle.Primary,
-                936f, 9f, 180f, 46f, SpawnSelectedItem, UITheme.SizeSmall * 0.9f);
-            SetPlayerActionColors(ItemSpawnButton, UITheme.Navy, Color.white);
+            ItemSpawnButton = UIF.Button(dock, "ItemSpawn", Loc.T("Spawn {0}", ItemQuantity),
+                NativeAction(SpawnSelectedItem), ButtonStyle.Primary, 240f, 52f,
+                new GlyphId?(), UITheme.SizeSmall, -1f);
+            UIF.LE(ItemSpawnButton.gameObject, 240f, 52f, 0f, 0f, 0f, 52f);
+            TrackItemHoverButton(ItemSpawnButton);
+            SetItemActionColors(ItemSpawnButton, UITheme.Navy, Color.white);
             ItemSpawnButton.fgDisabled = UITheme.InkSoft;
             ItemSpawnButton.bgDisabled = UITheme.PaperDk;
         }
 
         private static void BuildItemDockFavoriteGlyphs(Transform dock)
         {
-            // A font star sits low and right of its own box, so the dock favourite uses the game's
-            // own star sprites, placed in a fixed square centred on the favourite button.
+            // Keep sprites centred inside the layout-owned favourite button.
             const float iconSize = 30f;
-            const float centerX = 283f + 27f;
-            const float centerY = 5f + 22f;
-            var topLeft = new Vector2(centerX - iconSize * 0.5f, -(centerY - iconSize * 0.5f));
             var size = new Vector2(iconSize, iconSize);
 
             ItemDockFavoriteEmptyIcon = UIF.Glyph(dock, "ItemDockFavoriteEmpty", GlyphId.StarEmpty,
                 UITheme.InkFaint, iconSize);
-            UIF.At(ItemDockFavoriteEmptyIcon.rectTransform, UIF.TopLeft, topLeft, size);
+            UIF.IgnoreLayout(ItemDockFavoriteEmptyIcon.gameObject);
+            UIF.At(ItemDockFavoriteEmptyIcon.rectTransform, new Vector2(0.5f, 0.5f), Vector2.zero, size);
             ItemDockFavoriteEmptyIcon.raycastTarget = false;
             ItemDockFavoriteEmptyIcon.preserveAspect = true;
 
             ItemDockFavoriteFullIcon = UIF.Glyph(dock, "ItemDockFavoriteFull", GlyphId.Star,
                 UITheme.Gold, iconSize);
-            UIF.At(ItemDockFavoriteFullIcon.rectTransform, UIF.TopLeft, topLeft, size);
+            UIF.IgnoreLayout(ItemDockFavoriteFullIcon.gameObject);
+            UIF.At(ItemDockFavoriteFullIcon.rectTransform, new Vector2(0.5f, 0.5f), Vector2.zero, size);
             ItemDockFavoriteFullIcon.raycastTarget = false;
             ItemDockFavoriteFullIcon.preserveAspect = true;
             ItemDockFavoriteFullIcon.gameObject.SetActive(false);
@@ -1228,170 +1114,114 @@ namespace MaydayHostControl
             ItemDeliverySummaryLabel.text = summary;
             if (ItemDeliverySettingsButton != null && ItemDeliverySettingsButton.Label != null)
                 ItemDeliverySettingsButton.Label.Align = TextAlignmentOptions.Left;
+            FitItemDeliverySettingsWidth();
         }
 
+        // 发放入口按钮：基准宽度跟“关闭面板”按钮的实际宽度一致（不写死），再按当前语言文案自适应增长。
+        private static void FitItemDeliverySettingsWidth()
+        {
+            var button = ItemDeliverySettingsButton;
+            if (button == null || ItemDeliverySummaryLabel == null) return;
+
+            var baseWidth = 220f;
+            var closeRect = CloseFooterButton != null ? CloseFooterButton.GetComponent<RectTransform>() : null;
+            if (closeRect != null && closeRect.rect.width > 1f) baseWidth = closeRect.rect.width;
+
+            // 先让 TMP 按当前文案真算一次宽度：GetPreferredValues 对中英混排会偏小，
+            // 用 preferredWidth 兜底，保证按钮宽度一定覆盖完整文字（不允许省略号）。
+            ItemDeliverySummaryLabel.ForceMeshUpdate();
+            var textWidth = Mathf.Max(
+                ItemDeliverySummaryLabel.preferredWidth,
+                ItemDeliverySummaryLabel.GetPreferredValues(ItemDeliverySummaryLabel.text, 3.4028235E+38f, 48f).x);
+            if (textWidth <= 1f) textWidth = 0f;
+
+            // 官方 UIF.Button 的标签位：左 18 + 图标字号*1.15 + 10，右 14；再留 20 余量。
+            var labelFont = ItemDeliverySummaryLabel.fontSize > 1f ? ItemDeliverySummaryLabel.fontSize : UITheme.SizeTiny;
+            var inset = 18f + labelFont * 2.15f + 10f + 14f + 20f;
+            var width = Mathf.Ceil(Mathf.Max(baseWidth, textWidth + inset));
+
+            var footerWidth = GuiFooterRoot != null && GuiFooterRoot.rect.width > 1f ? GuiFooterRoot.rect.width : 1100f;
+            width = Mathf.Min(width, Mathf.Max(baseWidth, footerWidth - baseWidth - 24f));
+
+            var rect = button.GetComponent<RectTransform>();
+            if (rect == null) return;
+            var layout = button.GetComponent<LayoutElement>();
+            var unchanged = Mathf.Abs(rect.sizeDelta.x - width) < 0.5f
+                && (layout == null || Mathf.Abs(layout.preferredWidth - width) < 0.5f);
+            if (unchanged) return;
+            rect.sizeDelta = new Vector2(width, 48f);
+            UIF.LE(button.gameObject, width, 48f, 0f, 0f, width, 48f);
+        }
+
+        // 发放设置：外壳与行照官方 DialogScreen / ListScreen 的几何复刻——
+        // 卡片 760 宽、圆角 24；Head 104 高（y -26），标题 38pt，关闭按钮 52pt 贴右上；
+        // 内容从 y=138 起；行用官方 SettingsScreen.RowBase（440 宽控件槽）；页脚是官方 DialogScreen 的两枚 62 高按钮。
         private static void ShowItemDeliveryPopup()
         {
             if (ItemSearchInput != null) ItemSearchInput.DeactivateInputField();
             if (EventSystem.current != null) EventSystem.current.SetSelectedGameObject(null);
-            const float popupWidth = 560f;
-            const float iconTop = 54f;
-            const float iconSize = 104f;
-            const float identityGap = 8f;
-            const float idHeight = 24f;
-            const float copyHeight = 32f;
-            const float idTop = iconTop + iconSize + identityGap;
-            var popupHeight = 504f;
-            var panel = OpenItemPopup("ItemDeliveryPopup", popupWidth, popupHeight);
 
-            const float pad = 24f;
-            const float controlW = 256f;
-            const float controlX = 280f;
-            const float rowLeft = 24f;
-            const float rowWidth = 512f;
-            const float rowHeight = 56f;
+            const float popupWidth = 760f;
+            const float contentLeft = 30f;
+            const float contentTop = ItemPopupContentTop;
+            const float rowWidth = popupWidth - ItemPopupSideL - ItemPopupSideR;
+            const float rowHeight = 64f;
             const float rowGap = 6f;
+            const float controlW = 420f;
+            const float controlH = 52f;
+            const float identityH = 88f;
+            const float footerH = 62f;
 
             var entry = GetSelectedItemEntry();
             var id = GetSelectedItemId();
             if (entry == null && !string.IsNullOrEmpty(id))
                 entry = ItemEntries.FirstOrDefault(x => string.Equals(x.Id, id, StringComparison.Ordinal));
 
-            var title = NativeText(panel, "DeliveryTitle", Loc.T("Delivery settings"), UITheme.SizeBody, UITheme.Ink,
-                TextAlignmentOptions.Left, pad, 18f, 400f, 28f, false);
-            NoRaycast(title);
+            var firstRowTop = contentTop + identityH + 12f;
+            var popupHeight = firstRowTop + rowHeight * 3f + rowGap * 2f + 24f + footerH + 30f;
+            var panel = OpenItemPopup("ItemDeliveryPopup", popupWidth, popupHeight, Loc.T("Delivery settings"));
 
-            var hero = UIF.Panel(panel, "DeliveryHero", UITheme.PaperDk, 20f, false, false);
-            var popupRect = panel.GetComponent<RectTransform>();
-            UIF.At(hero.Root, UIF.TopLeft, new Vector2((popupWidth - iconSize) * 0.5f, -iconTop), new Vector2(iconSize, iconSize));
-            var sprite = GetItemIcon(id);
-            if (sprite != null)
-            {
-                var image = UIF.Image(hero.Root, "Icon", sprite, Color.white, true);
-                image.raycastTarget = false;
-                image.preserveAspect = true;
-                UIF.At(image.rectTransform, UIF.TopLeft, new Vector2(6f, -6f), new Vector2(iconSize - 12f, iconSize - 12f));
-            }
-            else
-            {
-                var fallback = NativeText(hero.Root, "Fallback", GetDeliveryInitials(entry, id), 28f,
-                    UITheme.InkFaint, TextAlignmentOptions.Center, 0f, 0f, iconSize, iconSize, false);
-                NoRaycast(fallback);
-            }
+            BuildDeliveryIdentity(panel, entry, id, contentLeft, contentTop, rowWidth, identityH);
 
-            var copyId = string.IsNullOrEmpty(id) ? null : id;
-            var copyTop = idTop + idHeight + identityGap;
-            if (copyId == null)
-                NoRaycast(NativeText(panel, "DeliveryIdentity", Loc.T("No item selected"), 16f,
-                    UITheme.Ink, TextAlignmentOptions.Center, pad, idTop, rowWidth, idHeight, false));
-
-            ItemDeliveryCopyHint = null;
-            ItemDeliveryCopyUntil = 0f;
-
-            if (copyId != null)
-            {
-                var idValue = Loc.T("Item ID") + ": " + copyId;
-                var idLabel = NativeText(panel, "DeliveryItemId", idValue,
-                    16f, UITheme.Ink, TextAlignmentOptions.Center, pad, idTop, rowWidth, idHeight, true);
-                var idText = idLabel.GetComponent<TMP_Text>();
-                if (idText != null)
-                {
-                    idText.text = idValue;
-                    idText.raycastTarget = false;
-                    idText.richText = false;
-                    idText.enableWordWrapping = true;
-                    idText.enableAutoSizing = false;
-                    idText.fontSize = 16f;
-                    idText.overflowMode = TextOverflowModes.Overflow;
-                    var measuredHeight = Mathf.Max(idHeight, Mathf.Ceil(idText.GetPreferredValues(idValue, rowWidth, float.PositiveInfinity).y));
-                    UIF.At(idLabel.Rect, UIF.TopLeft, new Vector2(pad, -idTop), new Vector2(rowWidth, measuredHeight));
-                    copyTop = idTop + measuredHeight + identityGap;
-                }
-
-                var copyButton = ItemTextButton(panel, "DeliveryCopyIdButton", Loc.T("Click to copy ID"),
-                    ButtonStyle.Ghost, 0f, copyTop, 80f, copyHeight,
-                    () => CopyDeliveryId(copyId), UITheme.SizeTiny);
-                SetPlayerActionColors(copyButton, Color.clear, UITheme.TealDk);
-                ItemDeliveryCopyHint = copyButton.GetComponentInChildren<TMP_Text>();
-                var copyWidth = ItemButtonWidth(copyButton);
-                if (ItemDeliveryCopyHint != null)
-                {
-                    var copiedWidth = ItemDeliveryCopyHint.GetPreferredValues(Loc.T("ID copied"), float.PositiveInfinity, float.PositiveInfinity).x;
-                    copyWidth = Mathf.Max(copyWidth, Mathf.Ceil(copiedWidth + 32f));
-                }
-                PlaceItemButton(copyButton, (popupWidth - copyWidth) * 0.5f, copyTop, copyWidth, copyHeight);
-            }
-
-            var firstRowTop = (copyId != null ? copyTop + copyHeight : idTop + idHeight) + 12f;
-            popupHeight = firstRowTop + rowHeight * 3f + rowGap * 2f + 70f;
-            UIF.At(popupRect, UIF.Center, Vector2.zero, new Vector2(popupWidth, popupHeight));
-            AddDeliveryRow(panel, "DeliveryTarget", Loc.T("Target player"), null, rowLeft, firstRowTop, rowWidth, rowHeight);
+            var targetSlot = AddDeliverySettingRow(panel, "DeliveryTarget", Loc.T("Target player"), firstRowTop, contentLeft, rowWidth);
             ItemDeliveryTargetControl = panel;
-            var targetLabel = NativeFlowText(panel, "DeliveryTargetValue",
-                ItemTargets.Count > 0 ? CurrentItemTargetName() : Loc.T("No target"),
-                UITheme.SizeSmall, ItemTargets.Count > 0 ? UITheme.Ink : UITheme.InkSoft,
-                TextAlignmentOptions.Center, false);
-            NoRaycast(targetLabel);
-
-            ItemDeliveryTargetLabel = targetLabel.GetComponent<TMP_Text>();
-            if (ItemDeliveryTargetLabel != null)
+            if (ItemTargets.Count > 1)
             {
-                ItemDeliveryTargetLabel.enableAutoSizing = false;
-                ItemDeliveryTargetLabel.fontSize = UITheme.SizeSmall;
-                ItemDeliveryTargetLabel.enableWordWrapping = true;
-                ItemDeliveryTargetLabel.richText = false;
-                ItemDeliveryTargetLabel.overflowMode = TextOverflowModes.Overflow;
-                ItemDeliveryTargetLabel.margin = new Vector4(8f, 0f, 8f, 0f);
-                ItemDeliveryTargetLabel.alignment = TextAlignmentOptions.CenterGeoAligned;
-            }
-            RectTransform targetControl;
-            var hasTargetChoices = ItemTargets.Count > 1;
-            if (hasTargetChoices)
-            {
-                ItemDeliveryTargetButton = ItemTextButton(panel, "DeliveryTargetButton", string.Empty,
-                    ButtonStyle.Secondary, controlX, firstRowTop + 8f, controlW, 40f,
-                    ShowDeliveryTargetPopup, UITheme.SizeSmall);
-                if (ItemDeliveryTargetButton.Label != null) ItemDeliveryTargetButton.Label.gameObject.SetActive(false);
-                SetPlayerActionColors(ItemDeliveryTargetButton, UITheme.PaperDk, UITheme.Ink);
-                targetControl = ItemDeliveryTargetButton.GetComponent<RectTransform>();
+                ItemDeliveryTargetButton = UIF.Button(targetSlot, "DeliveryTargetButton", CurrentItemTargetName(),
+                    NativeAction(ShowDeliveryTargetPopup), ButtonStyle.Secondary, controlW, controlH,
+                    new GlyphId?(), UITheme.SizeBody, -1f);
+                UIF.LE(ItemDeliveryTargetButton.gameObject, controlW, controlH, 0f, 0f, controlW, controlH);
+                TrackItemHoverButton(ItemDeliveryTargetButton);
+                ItemDeliveryTargetLabel = ItemDeliveryTargetButton.Label != null ? ItemDeliveryTargetButton.Label.Tmp : null;
             }
             else
             {
-                targetControl = UIF.Panel(panel, "DeliveryTargetStatic", UITheme.PaperDk, 20f, false, false).Root;
-                UIF.At(targetControl, UIF.TopLeft, new Vector2(controlX, -firstRowTop - 8f), new Vector2(controlW, 40f));
+                var targetText = UIF.Text(targetSlot, "DeliveryTargetValue",
+                    ItemTargets.Count > 0 ? CurrentItemTargetName() : Loc.T("No target"),
+                    UITheme.SizeBody, ItemTargets.Count > 0 ? UITheme.Ink : UITheme.InkSoft,
+                    TextAlignmentOptions.Right, false, false);
+                targetText.Ellipsis();
+                UIF.LE(targetText.gameObject, controlW, controlH, 0f, 0f, controlW, controlH);
+                NoRaycast(targetText);
+                ItemDeliveryTargetLabel = targetText.Tmp;
             }
-            targetLabel.Rect.SetParent(targetControl, false);
-            UIF.IgnoreLayout(targetLabel.gameObject);
-            UIF.Stretch(targetLabel.Rect);
 
-            AddDeliveryRow(panel, "DeliveryQuantity", Loc.T("Quantity"), null, rowLeft, firstRowTop + rowHeight + rowGap, rowWidth, rowHeight);
-            var qtyGroup = UIF.Panel(panel, "DeliveryQtyGroup", UITheme.PaperDk, 20f, false, false);
-            UIF.At(qtyGroup.Root, UIF.TopLeft, new Vector2(controlX, -firstRowTop - rowHeight - rowGap - 8f), new Vector2(controlW, 40f));
-            const float stepWidth = 48f;
-            const float stepFraction = stepWidth / controlW;
-            var quantityBackground = qtyGroup.Root.GetComponent<Image>() ?? qtyGroup.Root.GetComponentInChildren<Image>();
-            DeliveryQuantityMinusHighlight = BuildDeliveryHighlight(quantityBackground, 0f, stepFraction);
-            DeliveryQuantityInputHighlight = BuildDeliveryHighlight(quantityBackground, stepFraction, 1f - stepFraction);
-            DeliveryQuantityPlusHighlight = BuildDeliveryHighlight(quantityBackground, 1f - stepFraction, 1f);
-            ItemQuantityMinusButton = ItemTextButton(qtyGroup.Root, "DeliveryQtyMinus", "−", ButtonStyle.Ghost,
-                0f, 0f, stepWidth, 40f, () => AdjustItemQuantity(-1), 20f);
-            ItemQuantityPlusButton = ItemTextButton(qtyGroup.Root, "DeliveryQtyPlus", "+", ButtonStyle.Ghost,
-                controlW - stepWidth, 0f, stepWidth, 40f, () => AdjustItemQuantity(1), 20f);
-            StyleQuantityStepButton(ItemQuantityMinusButton);
-            StyleQuantityStepButton(ItemQuantityPlusButton);
-            UpdateQuantityStepButtons();
-            var quantityInputHost = UIF.Rect("DeliveryQtyInputHost", qtyGroup.Root);
-            UIF.At(quantityInputHost, UIF.TopLeft, new Vector2(stepWidth, 0f), new Vector2(controlW - stepWidth * 2f, 40f));
-            ItemDeliveryQtyInput = UIF.Input(quantityInputHost, "DeliveryQtyInput", ItemQuantity.ToString(), "1", 48,
+            var qtySlot = AddDeliverySettingRow(panel, "DeliveryQuantity", Loc.T("Quantity"), firstRowTop + rowHeight + rowGap, contentLeft, rowWidth);
+            ItemQuantityMinusButton = UIF.Button(qtySlot, "DeliveryQtyMinus", "−",
+                NativeAction(() => AdjustItemQuantity(-1)), ButtonStyle.Ghost, controlH, controlH,
+                new GlyphId?(), UITheme.SizeBody, -1f);
+            UIF.LE(ItemQuantityMinusButton.gameObject, controlH, controlH, 0f, 0f, controlH, controlH);
+            TrackItemHoverButton(ItemQuantityMinusButton);
+
+            ItemDeliveryQtyInput = UIF.Input(qtySlot, "DeliveryQtyInput", ItemQuantity.ToString(), "1", 48,
                 NativeStringAction(value =>
                 {
                     if (!int.TryParse(value, out var parsed)) return;
                     ItemQuantity = Mathf.Clamp(parsed, 1, 99);
                     UpdateQuantityStepButtons();
                     UpdateItemDock();
-                }), controlW - stepWidth * 2f, 40f);
-            UIF.Stretch(ItemDeliveryQtyInput.GetComponent<RectTransform>());
-            ItemDeliveryQtyInput.pointSize = UITheme.SizeSmall;
+                }), 120f, controlH);
+            ItemDeliveryQtyInput.pointSize = UITheme.SizeBody;
             var qtyText = ItemDeliveryQtyInput.textComponent;
             if (qtyText != null)
             {
@@ -1399,70 +1229,94 @@ namespace MaydayHostControl
                 qtyText.alignment = TextAlignmentOptions.Center;
             }
             ItemDeliveryQtyInput.caretColor = UITheme.Ink;
-            // UIF installs its own selection effect, which can re-enable the ring
-            // independently of TMP's transition when the input receives focus.
-            ItemDeliveryQtyInput.transition = Selectable.Transition.None;
-            foreach (var selectionEffect in quantityInputHost.GetComponentsInChildren<UISelectFx>(true))
-            {
-                selectionEffect.enabled = false;
-                var ring = selectionEffect.ring;
-                if (ring == null) continue;
-                ring.raycastTarget = false;
-                ring.enabled = false;
-            }
-            foreach (var decoration in quantityInputHost.GetComponentsInChildren<Image>(true))
-            {
-                decoration.raycastTarget = false;
-                decoration.enabled = false;
-            }
-            foreach (var border in quantityInputHost.GetComponentsInChildren<Outline>(true)) border.enabled = false;
-            var inputHitRect = UIF.Rect("DeliveryQtyInputHit", ItemDeliveryQtyInput.transform);
-            UIF.Stretch(inputHitRect);
-            UIF.IgnoreLayout(inputHitRect.gameObject);
-            inputHitRect.SetAsFirstSibling();
-            var inputHitImage = inputHitRect.gameObject.AddComponent<Image>();
-            inputHitImage.color = Color.clear;
-            inputHitImage.raycastTarget = true;
-            AddDeliverySeparator(qtyGroup.Root, stepWidth);
-            AddDeliverySeparator(qtyGroup.Root, controlW - stepWidth);
 
-            AddDeliveryRow(panel, "DeliveryDest", Loc.T("Destination"), null, rowLeft, firstRowTop + (rowHeight + rowGap) * 2f, rowWidth, rowHeight);
+            ItemQuantityPlusButton = UIF.Button(qtySlot, "DeliveryQtyPlus", "+",
+                NativeAction(() => AdjustItemQuantity(1)), ButtonStyle.Ghost, controlH, controlH,
+                new GlyphId?(), UITheme.SizeBody, -1f);
+            UIF.LE(ItemQuantityPlusButton.gameObject, controlH, controlH, 0f, 0f, controlH, controlH);
+            TrackItemHoverButton(ItemQuantityPlusButton);
+            UpdateQuantityStepButtons();
+
+            var destSlot = AddDeliverySettingRow(panel, "DeliveryDest", Loc.T("Destination"), firstRowTop + (rowHeight + rowGap) * 2f, contentLeft, rowWidth);
             ItemDeliveryDestinationControl = panel;
             UISelector destinationSelector = null;
-            destinationSelector = UIF.Selector(ItemDeliveryDestinationControl, "DeliveryDestSelector",
-                new Il2CppStringArray(new[] { Loc.T("Backpack"), Loc.T("Ground") }),
+            destinationSelector = UIF.Selector(destSlot, "DeliveryDestSelector",
+                (new[] { Loc.T("Backpack"), Loc.T("Ground") }),
                 ItemDestination, NativeIntAction(value =>
                 {
                     ItemDestination = value == 1 ? 1 : 0;
                     UpdateItemDock();
-                    StyleItemSelector(destinationSelector);
                 }), controlW);
             ItemDeliveryDestSelector = destinationSelector;
-            UIF.At(destinationSelector.GetComponent<RectTransform>(), UIF.TopLeft,
-                new Vector2(controlX, -firstRowTop - (rowHeight + rowGap) * 2f - 8f), new Vector2(controlW, 40f));
-            var destinationBackground = destinationSelector.Bg;
-            var previousButton = destinationSelector.Prev;
-            var nextButton = destinationSelector.Next;
-            var previousRect = previousButton != null ? previousButton.GetComponent<RectTransform>() : null;
-            var nextRect = nextButton != null ? nextButton.GetComponent<RectTransform>() : null;
-            StyleItemSelector(destinationSelector);
-            if (destinationBackground != null && previousRect != null && nextRect != null)
+            FitItemSelectorWidth(destinationSelector, new[] { Loc.T("Backpack"), Loc.T("Ground") }, 180f, 420f);
+            StyleDeliveryArrow(destinationSelector.Prev);
+            StyleDeliveryArrow(destinationSelector.Next);
+
+            // 页脚：官方 DialogScreen 的按钮排——水平内距 -96、贴合底部 30、间距 18、居中均分。
+            var footerButtons = UIF.Rect("DeliveryButtons", panel);
+            footerButtons.anchorMin = new Vector2(0f, 0f);
+            footerButtons.anchorMax = new Vector2(1f, 0f);
+            footerButtons.pivot = new Vector2(0.5f, 0f);
+            footerButtons.sizeDelta = new Vector2(-96f, footerH);
+            footerButtons.anchoredPosition = new Vector2(0f, 30f);
+            UIF.HLayout(footerButtons.gameObject, 18f, null, TextAnchor.MiddleCenter, true, true, true, true);
+            var cancel = UIF.Button(footerButtons, "DeliveryCancel", Loc.T("Cancel"),
+                NativeAction(CloseItemPopup), ButtonStyle.Secondary, 0f, footerH, new GlyphId?(), -1f, -1f);
+            TrackItemHoverButton(cancel);
+            var done = UIF.Button(footerButtons, "DeliveryDone", Loc.T("Done"),
+                NativeAction(CloseItemPopup), ButtonStyle.Primary, 0f, footerH, new GlyphId?(), -1f, -1f);
+            TrackItemHoverButton(done);
+        }
+
+        // 官方列表项的结构（ListScreen.MakeRow）：56 图标 + 27pt 标题 + 17pt 副标题。
+        private static void BuildDeliveryIdentity(Transform panel, ItemEntry entry, string id,
+            float left, float top, float width, float height)
+        {
+            const float iconSize = 56f;
+            var root = UIF.Rect("DeliveryIdentity", panel);
+            UIF.At(root, UIF.TopLeft, new Vector2(left, -top), new Vector2(width, height));
+
+            var iconHost = UIF.Panel(root, "DeliveryIcon", UITheme.PaperDk, 16f, false, false);
+            UIF.At(iconHost.Root, UIF.TopLeft, new Vector2(0f, -16f), new Vector2(iconSize, iconSize));
+            var sprite = GetItemIcon(id);
+            if (sprite != null)
             {
-                LayoutRebuilder.ForceRebuildLayoutImmediate(destinationSelector.GetComponent<RectTransform>());
-                var plate = destinationBackground.rectTransform;
-                var previousInnerEdge = previousRect.TransformPoint(new Vector3(previousRect.rect.xMax, 0f, 0f));
-                var nextInnerEdge = nextRect.TransformPoint(new Vector3(nextRect.rect.xMin, 0f, 0f));
-                var leftEnd = Mathf.InverseLerp(plate.rect.xMin, plate.rect.xMax, plate.InverseTransformPoint(previousInnerEdge).x);
-                var rightStart = Mathf.InverseLerp(plate.rect.xMin, plate.rect.xMax, plate.InverseTransformPoint(nextInnerEdge).x);
-                DeliveryDestinationPrevHighlight = BuildDeliveryHighlight(destinationBackground, 0f, leftEnd);
-                DeliveryDestinationNextHighlight = BuildDeliveryHighlight(destinationBackground, rightStart, 1f);
+                var image = UIF.Image(iconHost.Root, "Icon", sprite, Color.white, false);
+                image.preserveAspect = true;
+                UIF.At(image.rectTransform, UIF.TopLeft, new Vector2(6f, -6f), new Vector2(iconSize - 12f, iconSize - 12f));
+            }
+            else
+            {
+                var fallback = UIF.Text(iconHost.Root, "Fallback", GetDeliveryInitials(entry, id), 20f,
+                    UITheme.InkFaint, TextAlignmentOptions.Center, false, false);
+                UIF.Stretch(fallback.Rect);
+                NoRaycast(fallback);
             }
 
-            var done = ItemTextButton(panel, "DeliveryDone", Loc.T("Done"), ButtonStyle.Primary,
-                0f, popupHeight - 56f, 96f, 40f, CloseItemPopup, UITheme.SizeSmall);
-            var doneWidth = ItemButtonWidth(done, 96f);
-            PlaceItemButton(done, (popupWidth - doneWidth) * 0.5f, popupHeight - 56f, doneWidth, 40f);
-            SetPlayerActionColors(done, UITheme.Navy, Color.white);
+            var name = UIF.Text(root, "DeliveryName", entry != null ? entry.Name : Loc.T("Custom item"),
+                27f, UITheme.Ink, TextAlignmentOptions.Left, true, false);
+            name.Ellipsis();
+            UIF.At(name.Rect, UIF.TopLeft, new Vector2(iconSize + 16f, -14f), new Vector2(width - iconSize - 240f, 34f));
+            NoRaycast(name);
+
+            var idLine = string.IsNullOrEmpty(id) ? Loc.T("No item selected") : Loc.T("Item ID") + ": " + id;
+            var idText = UIF.Text(root, "DeliveryId", idLine, 17f, UITheme.InkFaint,
+                TextAlignmentOptions.Left, true, false);
+            idText.Ellipsis();
+            UIF.At(idText.Rect, UIF.TopLeft, new Vector2(iconSize + 16f, -50f), new Vector2(width - iconSize - 240f, 24f));
+            NoRaycast(idText);
+
+            ItemDeliveryCopyHint = null;
+            ItemDeliveryCopyUntil = 0f;
+            if (string.IsNullOrEmpty(id)) return;
+            var copyId = id;
+            var copy = UIF.Button(root, "DeliveryCopyIdButton", Loc.T("Click to copy ID"),
+                NativeAction(() => CopyDeliveryId(copyId)), ButtonStyle.Ghost, 0f, 40f, new GlyphId?(), UITheme.SizeTiny, -1f);
+            var copyWidth = ItemButtonWidth(copy, 140f, 32f);
+            UIF.At(copy.GetComponent<RectTransform>(), UIF.TopLeft,
+                new Vector2(width - copyWidth, -24f), new Vector2(copyWidth, 40f));
+            TrackItemHoverButton(copy);
+            ItemDeliveryCopyHint = copy.GetComponentInChildren<TMP_Text>();
         }
 
         private static string DeliveryColor(Color color, string value)
@@ -1477,7 +1331,7 @@ namespace MaydayHostControl
             {
                 try
                 {
-                    var initials = Il2CppMayday.UI.ItemIcons.Initials(key);
+                    var initials = Mayday.UI.ItemIcons.Initials(key);
                     if (!string.IsNullOrWhiteSpace(initials)) return initials;
                 }
                 catch { }
@@ -1487,6 +1341,30 @@ namespace MaydayHostControl
             return "?";
         }
 
+        // 官方 UISelector 的宽度按当前语言最长选项计算（不写死像素），再夹到给定区间。
+        private static void FitItemSelectorWidth(UISelector selector, string[] options, float min, float max)
+        {
+            if (selector == null || options == null || options.Length == 0) return;
+            var rect = selector.GetComponent<RectTransform>();
+            if (rect == null) return;
+            var height = rect.sizeDelta.y > 1f ? rect.sizeDelta.y : 52f;
+            var label = selector.ValueLabel != null ? selector.ValueLabel.Tmp : null;
+            var widest = 0f;
+            for (var i = 0; i < options.Length; i++)
+            {
+                var width = label != null
+                    ? label.GetPreferredValues(options[i], 3.4028235E+38f, height).x
+                    : options[i].Length * 14f;
+                widest = Mathf.Max(widest, width);
+            }
+            var arrows = 0f;
+            if (selector.Prev != null) arrows += selector.Prev.GetComponent<RectTransform>().rect.width;
+            if (selector.Next != null) arrows += selector.Next.GetComponent<RectTransform>().rect.width;
+            if (arrows <= 1f) arrows = 88f;
+            var fitted = Mathf.Ceil(Mathf.Clamp(widest + arrows + 32f, min, max));
+            rect.sizeDelta = new Vector2(fitted, height);
+            UIF.LE(selector.gameObject, fitted, height, 0f, 0f, fitted, height);
+        }
         private static void StyleItemSelector(UISelector selector)
         {
             if (selector == null) return;
@@ -1529,56 +1407,20 @@ namespace MaydayHostControl
 
         private static void StyleDeliveryArrow(UIButton button)
         {
-            if (button == null) return;
             TrackItemHoverButton(button);
-            button.hoverScale = 1f;
-            button.bgNormal = Color.clear;
-            button.bgHover = Color.Lerp(Color.clear, UITheme.Ink, ItemHoverDarken);
-            button.bgPress = Color.Lerp(Color.clear, UITheme.Ink, 0.10f);
-            button.bgSelected = Color.clear;
-            button.bgDisabled = Color.clear;
-            button.fgHover = UITheme.InkSoft;
-            button.fgSelected = UITheme.InkSoft;
-            if (button.Ring != null) button.Ring.enabled = false;
-            var outline = button.GetComponent<Outline>();
-            if (outline != null) outline.enabled = false;
-            button.Snap();
-            var label = button.Label;
-            if (label != null && !string.IsNullOrEmpty(label.Text))
-            {
-                label.Size = 17f;
-                label.Color = UITheme.InkSoft;
-                if (label.Tmp != null)
-                {
-                    label.Tmp.enableAutoSizing = false;
-                    label.Tmp.fontStyle = FontStyles.Normal;
-                }
-            }
-            var icon = button.Icon;
-            if (icon != null)
-            {
-                icon.color = UITheme.InkSoft;
-                if (icon.rectTransform != null)
-                    icon.rectTransform.sizeDelta = new Vector2(18f, 18f);
-            }
         }
 
-        private static void AddDeliveryRow(Transform panel, string name, string title, string description,
-            float x, float top, float width, float height)
+        // 行结构直接用官方设置行（SettingsScreen.RowBase）：行高 64、标签 26pt、控件槽 440×56 右对齐，
+        // 与房间页/官方设置页同构；这里只负责把行摆到弹窗里的绝对位置。
+        private static RectTransform AddDeliverySettingRow(Transform panel, string name, string label,
+            float top, float rowLeft, float rowWidth)
         {
-            var control = Il2CppMayday.UI.SettingsScreen.Row(panel, title, description, height);
-            var row = control.parent;
-            row.name = name;
-            UIF.At(row.GetComponent<RectTransform>(), UIF.TopLeft, new Vector2(x, -top), new Vector2(width, height));
-        }
-
-        private static void AddDeliverySeparator(Transform parent, float x)
-        {
-            var line = UIF.Rect("DeliveryQtySeparator", parent);
-            var image = line.gameObject.AddComponent<Image>();
-            image.color = UITheme.WithAlpha(UITheme.Ink, 0.12f);
-            image.raycastTarget = false;
-            UIF.At(line, UIF.TopLeft, new Vector2(x, -8f), new Vector2(1f, 24f));
+            // 官方设置行（SettingsScreen.RowBase）：行高 64、标签 26pt、控件槽 440×56 右对齐，不再改槽宽。
+            var control = NewNativeSettingRow(panel, name, label, null, 64f);
+            var row = control != null ? control.parent as RectTransform : null;
+            if (row != null)
+                UIF.At(row, UIF.TopLeft, new Vector2(rowLeft, -top), new Vector2(rowWidth, 64f));
+            return control as RectTransform;
         }
 
         private static void CopyDeliveryId(string id)
@@ -1635,7 +1477,7 @@ namespace MaydayHostControl
 
             if (!multiple) return;
             var hit = UIF.Button(dock, "ItemTargetCaptionHit", string.Empty, NativeAction(ShowDeliveryTargetPopup),
-                ButtonStyle.Ghost, 92f, 24f, new Il2CppSystem.Nullable<GlyphId>(), -1f, -1f);
+                ButtonStyle.Ghost, 92f, 24f, new GlyphId?(), -1f, -1f);
             if (hit.Bg != null)
             {
                 hit.Bg.color = new Color(1f, 1f, 1f, 0f);
@@ -1659,7 +1501,7 @@ namespace MaydayHostControl
                 var color = ItemTargets.Count == 0 ? UITheme.Red : UITheme.InkSoft;
                 ItemTargetCaptionLabel.color = color;
                 if (ItemTargetCaptionButton != null)
-                    SetPlayerActionColors(ItemTargetCaptionButton, new Color(0f, 0f, 0f, 0f), color);
+                    SetItemActionColors(ItemTargetCaptionButton, new Color(0f, 0f, 0f, 0f), color);
             }
             if (ItemSpawnButton != null)
                 ItemSpawnButton.SetInteractable(ItemTargets.Count > 0 &&
@@ -1674,12 +1516,8 @@ namespace MaydayHostControl
                 ItemPopupRoot = null;
             }
             ItemIdPopupInput = null;
+            ItemIdSearchDirty = false;
             ItemDeliveryQtyInput = null;
-            DeliveryQuantityMinusHighlight = null;
-            DeliveryQuantityInputHighlight = null;
-            DeliveryQuantityPlusHighlight = null;
-            DeliveryDestinationPrevHighlight = null;
-            DeliveryDestinationNextHighlight = null;
             ItemDeliveryCopyHint = null;
             ItemDeliveryCopyUntil = 0f;
             ItemDeliveryTargetButton = null;
@@ -1687,51 +1525,69 @@ namespace MaydayHostControl
             ItemDeliveryDestSelector = null;
         }
 
-        private static Transform OpenItemPopup(string name, float width, float height)
+        // 弹窗外壳照官方 ListScreen 的几何：遮罩 0.45、卡片圆角 24、Head 104 高（y -26）、
+        // 标题 38pt（左距 64、下 52）、关闭按钮 52pt 贴右上角。
+        private const float ItemPopupContentTop = 138f;
+        private const float ItemPopupSideL = 30f;
+        private const float ItemPopupSideR = 26f;
+        private const float ItemPopupRowHeight = 80f;
+
+        private static Transform OpenItemPopup(string name, float width, float height, string title)
         {
             CloseItemPopup();
             var overlay = UIF.Rect(name + "Overlay", GuiCardRoot);
-            UIF.At(overlay, UIF.Center, Vector2.zero, new Vector2(1180f, 900f));
-            var dim = overlay.gameObject.AddComponent<Image>();
-            dim.color = new Color(0.05f, 0.07f, 0.10f, 0.45f);
-            dim.raycastTarget = true;
+            // 遮罩要盖满整个屏幕：给一个远大于面板的矩形，避免在卡片外沿露出一圈可见边界（看起来像多余阴影）。
+            UIF.At(overlay, UIF.Center, Vector2.zero, new Vector2(4000f, 4000f));
+            overlay.SetAsLastSibling();
+            UIF.Dimmer(overlay, 0.45f).raycastTarget = true;
             ItemPopupRoot = overlay.gameObject;
 
-            var panel = UIF.Panel(overlay, name + "Panel", UITheme.Paper, 20f, true, true);
+            var panel = UIF.Panel(overlay, name + "Panel", UITheme.Paper, 24f, true, true);
             UIF.At(panel.Root, UIF.Center, Vector2.zero, new Vector2(width, height));
-            var close = UIF.IconButton(panel.Root, name + "Close", GlyphId.Cross, NativeAction(CloseItemPopup),
-                ButtonStyle.Ghost, 32f);
-            UIF.At(close.GetComponent<RectTransform>(), UIF.TopLeft, new Vector2(width - 56f, -16f), new Vector2(32f, 32f));
+
+            var head = UIF.Rect("Head", panel.Root);
+            head.anchorMin = new Vector2(0f, 1f);
+            head.anchorMax = new Vector2(1f, 1f);
+            head.pivot = new Vector2(0.5f, 1f);
+            head.sizeDelta = new Vector2(-72f, 104f);
+            head.anchoredPosition = new Vector2(0f, -26f);
+
+            var titleText = UIF.Text(head, "Title", title, 38f, UITheme.Ink, TextAlignmentOptions.TopLeft, true, false);
+            titleText.Ellipsis();
+            UIF.Stretch(titleText.Rect, 40f, 0f, 0f, 52f);
+            NoRaycast(titleText);
+
+            var close = UIF.IconButton(head, "Close", GlyphId.Cross, NativeAction(CloseItemPopup),
+                ButtonStyle.Ghost, 52f);
+            UIF.At(close.GetComponent<RectTransform>(), UIF.TopRight, new Vector2(8f, 6f), new Vector2(52f, 52f));
             TrackItemHoverButton(close);
-            SetPlayerActionColors(close, new Color(0f, 0f, 0f, 0f), UITheme.InkSoft);
+            SetItemActionColors(close, new Color(0f, 0f, 0f, 0f), UITheme.InkSoft);
             return panel.Root;
         }
 
         private static void ShowDeliveryTargetPopup()
         {
             if (ItemSearchInput != null) ItemSearchInput.DeactivateInputField();
-            const float width = 440f;
-            const float rowHeight = 52f;
+            const float width = 760f;
+            const float rowHeight = ItemPopupRowHeight;
             const float scrollbarGutter = 18f;
             var visibleRows = Mathf.Clamp(ItemTargets.Count, 1, 8);
-            var height = 88f + visibleRows * rowHeight;
-            var panel = OpenItemPopup("DeliveryTargetPopup", width, height);
-            var title = NativeFlowText(panel, "DeliveryTargetPopupTitle", Loc.T("Select target player"),
-                UITheme.SizeBody, UITheme.Ink, TextAlignmentOptions.Left, false);
-            NoRaycast(title);
-            UIF.At(title.Rect, UIF.TopLeft, new Vector2(24f, -16f), new Vector2(360f, 32f));
+            var height = ItemPopupContentTop + visibleRows * rowHeight + 40f;
+            var panel = OpenItemPopup("DeliveryTargetPopup", width, height, Loc.T("Select target player"));
+            var contentWidth = width - ItemPopupSideL - ItemPopupSideR;
+            var listHeight = height - ItemPopupContentTop - 40f;
             var scroll = UIF.Scroll(panel, "DeliveryTargetScroll", out var content, pad: UIF.Pad(0));
-            UIF.At(scroll.GetComponent<RectTransform>(), UIF.TopLeft, new Vector2(24f, -64f), new Vector2(width - 48f, height - 88f));
+            UIF.At(scroll.GetComponent<RectTransform>(), UIF.TopLeft,
+                new Vector2(ItemPopupSideL, -ItemPopupContentTop), new Vector2(contentWidth, listHeight));
             scroll.horizontal = false;
             scroll.vertical = true;
             scroll.movementType = ScrollRect.MovementType.Clamped;
             scroll.verticalScrollbarVisibility = ScrollRect.ScrollbarVisibility.AutoHide;
-            // A visible scrollbar otherwise overlaps the full-width target rows and is clipped
-            // by the rounded popup mask. Only reserve a gutter when the list actually scrolls.
-            var contentWidth = ItemTargets.Count <= visibleRows ? width - 48f : width - 48f - scrollbarGutter;
-            if (ItemTargets.Count <= visibleRows && scroll.verticalScrollbar != null)
+            var fits = ItemTargets.Count <= visibleRows;
+            var rowWidth = fits ? contentWidth : contentWidth - scrollbarGutter;
+            if (fits && scroll.verticalScrollbar != null)
                 scroll.verticalScrollbar.gameObject.SetActive(false);
-            UIF.At(content, UIF.TopLeft, Vector2.zero, new Vector2(contentWidth, ItemTargets.Count * 52f));
+            UIF.At(content, UIF.TopLeft, Vector2.zero, new Vector2(rowWidth, ItemTargets.Count * rowHeight));
             for (var i = 0; i < ItemTargets.Count; i++)
             {
                 var target = ItemTargets[i];
@@ -1742,76 +1598,72 @@ namespace MaydayHostControl
                         SelectedGrantSteamId = target.Key;
                         if (ItemDeliveryTargetLabel != null) ItemDeliveryTargetLabel.text = CurrentItemTargetName();
                         if (ItemDeliveryTargetButton != null)
-                        {
-                            var canChooseTarget = ItemTargets.Count > 1;
-                            ItemDeliveryTargetButton.SetInteractable(canChooseTarget);
-                            SetPlayerActionColors(ItemDeliveryTargetButton,
-                                canChooseTarget ? UITheme.PaperDk : new Color(0f, 0f, 0f, 0f),
-                                canChooseTarget ? UITheme.Ink : UITheme.InkSoft);
-                        }
+                            ItemDeliveryTargetButton.SetInteractable(ItemTargets.Count > 1);
                         RefreshItemTargetCaption();
                         UpdateItemDock();
                         CloseItemPopup();
-                    }), ButtonStyle.Secondary, contentWidth, 44f,
-                    new Il2CppSystem.Nullable<GlyphId>(), -1f, -1f);
-                UIF.At(row.GetComponent<RectTransform>(), UIF.TopLeft, new Vector2(0f, -(i * 52f)), new Vector2(contentWidth, 44f));
-                if (selected)
-                {
-                    var check = NativeFlowText(row.transform, "SelectedCheck", "✓", UITheme.SizeSmall,
-                        UITheme.TealDk, TextAlignmentOptions.Center, false);
-                    NoRaycast(check);
-                    UIF.At(check.Rect, UIF.TopLeft, new Vector2(8f, -8f), new Vector2(24f, 28f));
-                }
+                    }), ButtonStyle.Row, rowWidth, rowHeight, new GlyphId?(), -1f, 16f);
+                UIF.At(row.GetComponent<RectTransform>(), UIF.TopLeft,
+                    new Vector2(0f, -(i * rowHeight)), new Vector2(rowWidth, rowHeight));
+                row.SetSelected(selected);
+                // 官方 ListScreen 的选中标记：左侧 8 宽、上下各缩 18 的青色条。
+                var accent = UIF.Round(row.transform, "Accent", UITheme.Teal, 5f, false);
+                var accentRect = accent.rectTransform;
+                accentRect.anchorMin = new Vector2(0f, 0f);
+                accentRect.anchorMax = new Vector2(0f, 1f);
+                accentRect.pivot = new Vector2(0f, 0.5f);
+                accentRect.sizeDelta = new Vector2(8f, -18f);
+                accentRect.anchoredPosition = new Vector2(10f, 0f);
+                accent.raycastTarget = false;
+                accent.gameObject.SetActive(selected);
                 var rowText = row.GetComponentInChildren<TMP_Text>();
                 if (rowText != null)
                 {
                     rowText.margin = new Vector4(32f, 0f, 8f, 0f);
                     rowText.enableAutoSizing = false;
-                    rowText.fontSize = UITheme.SizeSmall;
+                    rowText.fontSize = 27f;
                     rowText.richText = false;
-                    rowText.enableWordWrapping = true;
-                    rowText.overflowMode = TextOverflowModes.Overflow;
+                    rowText.enableWordWrapping = false;
+                    rowText.overflowMode = TextOverflowModes.Ellipsis;
                 }
                 TrackItemHoverButton(row);
-                SetPlayerActionColors(row, selected ? Color.Lerp(UITheme.PaperDk, UITheme.Ink, 0.08f) : UITheme.PaperDk,
-                    selected ? UITheme.Ink : UITheme.Ink);
             }
         }
-
         private static void ShowItemIdPopup()
         {
             if (ItemSearchInput != null) ItemSearchInput.DeactivateInputField();
-            var panel = OpenItemPopup("ItemIdPopup", 440f, 232f);
-            var title = NativeFlowText(panel, "ItemIdPopupTitle", Loc.T("Spawn by ID"), UITheme.SizeBody,
-                UITheme.Ink, TextAlignmentOptions.Left, false);
-            NoRaycast(title);
-            UIF.At(title.Rect, UIF.TopLeft, new Vector2(24f, -16f), new Vector2(360f, 32f));
+            const float width = 440f;
+            const float footerH = 62f;
+            var contentWidth = width - ItemPopupSideL - ItemPopupSideR;
+            var height = ItemPopupContentTop + 52f + 24f + footerH + 30f;
+            var panel = OpenItemPopup("ItemIdPopup", width, height, Loc.T("Spawn by ID"));
             ItemIdPopupInput = UIF.Input(panel, "ItemIdPopupInput", string.Empty, Loc.T("Enter item ID"), 64,
-                NativeStringAction(_ => { }), 392f, 44f);
-            UIF.At(ItemIdPopupInput.GetComponent<RectTransform>(), UIF.TopLeft, new Vector2(24f, -66f), new Vector2(392f, 44f));
-            ItemIdPopupInput.pointSize = UITheme.SizeSmall;
-            if (ItemIdPopupInput.textComponent != null) ItemIdPopupInput.textComponent.fontSize = UITheme.SizeSmall;
-            var use = ItemTextButton(panel, "ItemIdPopupUse", Loc.T("Use"), ButtonStyle.Primary,
-                24f, 132f, 180f, 44f, () =>
-                {
-                    var id = ItemIdPopupInput != null ? ItemIdPopupInput.text : string.Empty;
-                    ApplyItemId(id);
-                    CloseItemPopup();
-                }, 18f);
-            var cancel = ItemTextButton(panel, "ItemIdPopupCancel", Loc.T("Cancel"), ButtonStyle.Ghost,
-                220f, 132f, 180f, 44f, CloseItemPopup, 18f);
-            var useWidth = ItemButtonWidth(use, 80f);
-            var cancelWidth = ItemButtonWidth(cancel, 80f);
-            const float gap = 16f;
-            var start = (440f - useWidth - cancelWidth - gap) * 0.5f;
-            PlaceItemButton(use, start, 132f, useWidth, 44f);
-            PlaceItemButton(cancel, start + useWidth + gap, 132f, cancelWidth, 44f);
-            SetPlayerActionColors(cancel, Color.clear, UITheme.InkSoft);
+                null, contentWidth, 52f);
+            ItemIdPopupInput.onValueChanged.AddListener(_ =>
+            {
+                ItemIdSearchDirty = true;
+                ItemIdSearchDue = Time.unscaledTime + 1.5f;
+            });
+            ItemIdPopupInput.onSubmit.AddListener(_ => CommitItemIdPopup());
+            UIF.At(ItemIdPopupInput.GetComponent<RectTransform>(), UIF.TopLeft,
+                new Vector2(ItemPopupSideL, -ItemPopupContentTop), new Vector2(contentWidth, 52f));
+            ItemIdPopupInput.pointSize = UITheme.SizeBody;
+
+            var footerButtons = UIF.Rect("ItemIdPopupButtons", panel);
+            footerButtons.anchorMin = new Vector2(0f, 0f);
+            footerButtons.anchorMax = new Vector2(1f, 0f);
+            footerButtons.pivot = new Vector2(0.5f, 0f);
+            footerButtons.sizeDelta = new Vector2(-96f, footerH);
+            footerButtons.anchoredPosition = new Vector2(0f, 30f);
+            UIF.HLayout(footerButtons.gameObject, 18f, null, TextAnchor.MiddleCenter, true, true, true, true);
+            var cancel = UIF.Button(footerButtons, "ItemIdPopupCancel", Loc.T("Cancel"),
+                NativeAction(CloseItemPopup), ButtonStyle.Secondary, 0f, footerH, new GlyphId?(), -1f, -1f);
+            TrackItemHoverButton(cancel);
+            var use = UIF.Button(footerButtons, "ItemIdPopupUse", Loc.T("Use"),
+                NativeAction(CommitItemIdPopup), ButtonStyle.Primary, 0f, footerH, new GlyphId?(), -1f, -1f);
+            TrackItemHoverButton(use);
             if (ItemIdPopupInput != null) ItemIdPopupInput.ActivateInputField();
         }
-
-
-
         private static void DestroyItemDock()
         {
             if (ItemDockRoot != null)
@@ -1824,13 +1676,18 @@ namespace MaydayHostControl
                 ItemDockDivider.gameObject.SetActive(false);
                 UnityEngine.Object.Destroy(ItemDockDivider.gameObject);
             }
-            // The delivery-settings entry lives on the shared card root, so it must be torn down
-            // with the dock; otherwise it stays visible on every other tab.
+            // Tear down only the item-owned entry; the shared footer and Close button stay alive.
             if (ItemDeliverySettingsButton != null)
             {
                 ItemDeliverySettingsButton.gameObject.SetActive(false);
                 UnityEngine.Object.Destroy(ItemDeliverySettingsButton.gameObject);
             }
+            if (ItemDeliveryFooterSpacer != null)
+            {
+                ItemDeliveryFooterSpacer.gameObject.SetActive(false);
+                UnityEngine.Object.Destroy(ItemDeliveryFooterSpacer.gameObject);
+            }
+            ItemDeliveryFooterSpacer = null;
             ItemDockRoot = null;
             ItemDockDivider = null;
             ItemDockIconRoot = null;
@@ -1854,23 +1711,6 @@ namespace MaydayHostControl
             ItemGroundButton = null;
         }
 
-        private static void StyleQuantityStepButton(UIButton button)
-        {
-            if (button == null) return;
-            var clear = new Color(0f, 0f, 0f, 0f);
-            button.bgNormal = clear;
-            button.bgHover = Color.Lerp(clear, UITheme.Ink, ItemHoverDarken);
-            button.bgPress = clear;
-            button.bgSelected = clear;
-            button.bgDisabled = clear;
-            button.fgNormal = UITheme.Ink;
-            button.fgHover = UITheme.Ink;
-            button.fgSelected = UITheme.Ink;
-            button.fgDisabled = UITheme.InkSoft;
-            button.transition = Selectable.Transition.None;
-            button.Snap();
-        }
-
         private static void UpdateQuantityStepButtons()
         {
             if (ItemQuantityMinusButton != null) ItemQuantityMinusButton.SetInteractable(ItemQuantity > 1);
@@ -1891,8 +1731,7 @@ namespace MaydayHostControl
             var spawnText = ItemSpawnButton.GetComponentInChildren<TMP_Text>();
             if (spawnText == null) return;
             spawnText.text = ItemSpecialArmed ? Loc.T("Click again to confirm") : Loc.T("Spawn {0}", ItemQuantity);
-            var width = ItemButtonWidth(ItemSpawnButton, 144f, 40f);
-            PlaceItemButton(ItemSpawnButton, 1116f - width, 9f, width, 46f);
+            // Width is owned by the dock layout, including confirmation/localized labels.
         }
 
         private static void SetItemDestination(int destination)
@@ -1908,9 +1747,9 @@ namespace MaydayHostControl
             if (ItemDestHighlight != null)
                 UIF.At(ItemDestHighlight, UIF.TopLeft, new Vector2(onBag ? 730f : 820f, -19f), new Vector2(88f, 26f));
             if (ItemBackpackButton != null)
-                SetPlayerActionColors(ItemBackpackButton, clear, onBag ? UITheme.TealDk : UITheme.Ink);
+                SetItemActionColors(ItemBackpackButton, clear, onBag ? UITheme.TealDk : UITheme.Ink);
             if (ItemGroundButton != null)
-                SetPlayerActionColors(ItemGroundButton, clear, onBag ? UITheme.Ink : UITheme.TealDk);
+                SetItemActionColors(ItemGroundButton, clear, onBag ? UITheme.Ink : UITheme.TealDk);
         }
 
         private static ItemEntry GetSelectedItemEntry()
@@ -1959,7 +1798,7 @@ namespace MaydayHostControl
                 if (ItemDockFavoriteFullIcon != null)
                     ItemDockFavoriteFullIcon.gameObject.SetActive(favorite);
                 ItemDockFavoriteButton.SetInteractable(entry != null);
-                SetPlayerActionColors(ItemDockFavoriteButton, new Color(0f, 0f, 0f, 0f),
+                SetItemActionColors(ItemDockFavoriteButton, new Color(0f, 0f, 0f, 0f),
                     favorite ? UITheme.Gold : UITheme.InkFaint);
             }
 
@@ -2042,14 +1881,14 @@ namespace MaydayHostControl
             UpdateItemDock();
         }
 
-        private static Il2CppMayday.PlayerNet ResolveItemTargetPlayer(GrantTarget target)
+        private static Mayday.PlayerNet ResolveItemTargetPlayer(GrantTarget target)
         {
             if (target == null) return null;
             if (target.Key == "host")
             {
-                var local = Il2CppMirror.NetworkServer.localConnection;
-                if (local != null && local.identity != null) return local.identity.GetComponent<Il2CppMayday.PlayerNet>();
-                var all = Il2CppMayday.PlayerNet.All;
+                var local = Mirror.NetworkServer.localConnection;
+                if (local != null && local.identity != null) return local.identity.GetComponent<Mayday.PlayerNet>();
+                var all = Mayday.PlayerNet.All;
                 if (all != null)
                     for (var i = 0; i < all.Count; i++)
                         if (all[i] != null && all[i].isLocalPlayer) return all[i];
@@ -2059,9 +1898,9 @@ namespace MaydayHostControl
             return target.Player;
         }
 
-        private static (string Text, bool Ok) SpawnItemsUnrestricted(Il2CppMayday.PlayerNet player, string itemId, int quantity, int destination)
+        private static (string Text, bool Ok) SpawnItemsUnrestricted(Mayday.PlayerNet player, string itemId, int quantity, int destination)
         {
-            if (!Il2CppMirror.NetworkServer.activeHost) return (Loc.T("Only the host can grant items"), false);
+            if (!Mirror.NetworkServer.activeHost) return (Loc.T("Only the host can grant items"), false);
             if (player == null || quantity < 1 || quantity > 99) return (Loc.T("Invalid item grant request"), false);
             if (player.Inventory == null || player.ViewTransform == null) return (Loc.T("Target player is not online"), false);
 
@@ -2100,18 +1939,18 @@ namespace MaydayHostControl
                     var position = anchor.position + offset;
                     position.y = Mathf.Max(position.y, player.transform.position.y + 0.15f);
                     var rotation = Quaternion.Euler(0f, anchor.eulerAngles.y, 0f);
-                    var managed = new Action<Il2CppMayday.Item>(item =>
+                    var managed = new Action<Mayday.Item>(item =>
                     {
                         if (item == null) return;
                         item.NetworkinWorld = true;
                         item.NetworkisUsing = false;
-                        item.Networkattach = default(Il2CppMayday.AttachState);
+                        item.Networkattach = default(Mayday.AttachState);
                         item.NetworksyncPos = position;
                         item.NetworksyncRot = rotation;
                         item.ServerTeleport(position, rotation);
                     });
-                    var init = DelegateSupport.ConvertDelegate<Il2CppSystem.Action<Il2CppMayday.Item>>(managed);
-                    var spawned = Il2CppMayday.Item.ServerSpawn(itemId, position, rotation, init, true);
+                    var init = DelegateSupport.ConvertDelegate<System.Action<Mayday.Item>>(managed);
+                    var spawned = Mayday.Item.ServerSpawn(itemId, position, rotation, init, true);
                     if (spawned == null) failed++;
                     else world++;
                 }
@@ -2142,8 +1981,10 @@ namespace MaydayHostControl
             if (ItemSearchDirty && Time.unscaledTime >= ItemSearchDue)
             {
                 ItemSearchDirty = false;
-                    RefreshItemGrid();
+                RefreshItemGrid();
             }
+            if (ItemIdSearchDirty && ItemIdPopupInput != null && Time.unscaledTime >= ItemIdSearchDue)
+                CommitItemIdPopup();
             if (ItemSpecialArmed && Time.unscaledTime > ItemSpecialArmedUntil)
             {
                 ItemSpecialArmed = false;
@@ -2170,7 +2011,6 @@ namespace MaydayHostControl
             ItemChipButtons.Clear();
             ItemChipValues.Clear();
             ItemTileViews.Clear();
-            ItemTileHoveredId = null;
             ItemTileEventSystem = null;
             ItemTilePointer = null;
             ItemTileRaycastHits = null;
@@ -2193,11 +2033,11 @@ namespace MaydayHostControl
             ItemEntries.Clear();
             try
             {
-                var all = Il2CppMayday.ItemCatalog.all;
+                var all = Mayday.ItemCatalog.All;
                 if (all == null || all.Count == 0)
                 {
-                    Il2CppMayday.ItemCatalog.Build();
-                    all = Il2CppMayday.ItemCatalog.all;
+                    
+                    all = Mayday.ItemCatalog.All;
                 }
                 ItemCatalogBuilt = true;
                 if (all == null) return;
@@ -2247,27 +2087,27 @@ namespace MaydayHostControl
             }
         }
 
-        private static int ItemCategoryRank(Il2CppMayday.ItemCategory category)
+        private static int ItemCategoryRank(Mayday.ItemCategory category)
         {
             switch (category)
             {
-                case Il2CppMayday.ItemCategory.Cabin: return 0;
-                case Il2CppMayday.ItemCategory.Galley: return 1;
-                case Il2CppMayday.ItemCategory.Cleaning: return 2;
-                case Il2CppMayday.ItemCategory.Maintenance: return 3;
-                case Il2CppMayday.ItemCategory.Luggage: return 4;
-                case Il2CppMayday.ItemCategory.Crate: return 5;
+                case Mayday.ItemCategory.Cabin: return 0;
+                case Mayday.ItemCategory.Galley: return 1;
+                case Mayday.ItemCategory.Cleaning: return 2;
+                case Mayday.ItemCategory.Maintenance: return 3;
+                case Mayday.ItemCategory.Luggage: return 4;
+                case Mayday.ItemCategory.Crate: return 5;
                 default: return 6;
             }
         }
 
         private static bool SafeItemImplemented(string id)
         {
-            try { return Il2CppMayday.ItemCatalog.Implemented(id); }
+            try { return Mayday.ItemCatalog.Get(id) != null; }
             catch { return false; }
         }
 
-        private static bool IsSpecialItem(Il2CppMayday.ItemInfo info)
+        private static bool IsSpecialItem(Mayday.ItemInfo info)
         {
             if (info == null) return true;
             var id = (info.id ?? string.Empty).ToLowerInvariant();
@@ -2283,7 +2123,7 @@ namespace MaydayHostControl
         private static Sprite GetItemIcon(string id)
         {
             if (string.IsNullOrEmpty(id)) return null;
-            try { return Il2CppMayday.UI.ItemIcons.Get(id); }
+            try { return Mayday.UI.ItemIcons.Get(id); }
             catch { return null; }
         }
 
@@ -2291,7 +2131,7 @@ namespace MaydayHostControl
         {
             try
             {
-                var initials = Il2CppMayday.UI.ItemIcons.Initials(entry.Id);
+                var initials = Mayday.UI.ItemIcons.Initials(entry.Id);
                 if (!string.IsNullOrWhiteSpace(initials)) return initials;
             }
             catch { }

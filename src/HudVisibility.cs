@@ -1,6 +1,6 @@
 using BepInEx.Configuration;
-using Il2CppMayday;
-using Il2CppMayday.UI;
+using Mayday;
+using Mayday.UI;
 using System;
 using UnityEngine;
 
@@ -44,7 +44,7 @@ namespace MaydayHostControl
             var down = (NativeInput.GetAsyncKeyState(HideHudVirtualKey) & 0x8000) != 0;
             var pressed = down && !HideHudKeyDown;
             HideHudKeyDown = down;
-            if (!pressed || GuiShortcutCapture || GuiVisible || BroadcastChatOpen || GuiClosing) return;
+            if (!pressed || GuiShortcutCapture || GuiVisible || GuiClosing) return;
             try
             {
                 var screen = HudScreen.Current;
@@ -53,7 +53,7 @@ namespace MaydayHostControl
                 try
                 {
                     Notify.Local(Loc.T(screen.HiddenByUser ? "WC.HudHidden" : "WC.HudShown"), NotifyKind.Info,
-                        new Il2CppInterop.Runtime.InteropTypes.Arrays.Il2CppReferenceArray<Il2CppSystem.Object>(0));
+                        new object[0]);
                 }
                 catch { }
                 LogEvent("hide-hud", "hidden=" + screen.HiddenByUser);

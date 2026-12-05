@@ -4,15 +4,14 @@ using System.Reflection;
 using BepInEx;
 using BepInEx.Configuration;
 using HarmonyLib;
-using Il2CppInterop.Runtime.InteropTypes.Arrays;
-using Il2CppMayday;
-using Il2CppMayday.Airport;
-using Il2CppMayday.Passengers;
-using Il2CppMayday.Systems;
-using Il2CppMayday.UI;
-using Il2CppMayday.World;
-using Il2CppMirror;
-using Il2CppTMPro;
+using Mayday;
+using Mayday.Airport;
+using Mayday.Passengers;
+using Mayday.Systems;
+using Mayday.UI;
+using Mayday.World;
+using Mirror;
+using TMPro;
 using UnityEngine;
 
 namespace MaydayHostControl
@@ -133,17 +132,16 @@ namespace MaydayHostControl
             var timeControl = NewNativeSettingRow(GuiContent, "WcTime", Loc.T("WC.GameTime"),
                 Loc.T("WC.GameTimeHelp"), 64f);
             WorldTimeInputField = UIF.Input(timeControl, "WcTimeInput", WorldTimeInput, "HH:MM", 5,
-                NativeStringAction(value => { WorldTimeInput = value ?? string.Empty; WorldTimeDirty = true; SetWorldStatus(PendingHint()); UpdateRoomSaveButtons(); }), 170f, 48f);
+                NativeStringAction(value => { WorldTimeInput = value ?? string.Empty; WorldTimeDirty = true; SetWorldStatus(PendingHint()); }), 170f, 48f);
             WorldTimeBaselineHour = CurrentHour();
             AddWorldDefault(timeControl, "WcTimeDefault", ApplyDefaultTime, IsTimeAtDefault);
 
             WorldWeatherSelector = UIF.Selector(WorldControlRow("WcWeather", Loc.T("WC.Weather"), null),
-                "WcWeatherSelector", new Il2CppStringArray(WorldWeatherNames()), WorldWeatherIndex,
+                "WcWeatherSelector", (WorldWeatherNames()), WorldWeatherIndex,
                 NativeIntAction(index =>
                 {
                     WorldWeatherIndex = Mathf.Clamp(index, 0, 5);
                     SetWorldStatus(PendingHint());
-                    UpdateRoomSaveButtons();
                 }), 200f);
             FitSelectorWidth(WorldWeatherSelector, WorldWeatherNames(), 150f, 320f);
             AddWorldDefault(WorldWeatherSelector.transform.parent, "WcWeatherDefault", () =>
@@ -153,16 +151,14 @@ namespace MaydayHostControl
                 WorldIntensityIndex = 0;
                 if (WorldIntensitySelector != null) WorldIntensitySelector.SetIndex(0);
                 SetWorldStatus(PendingHint());
-                UpdateRoomSaveButtons();
             }, () => WorldWeatherIndex == 0 && WorldIntensityIndex == 0);
 
             WorldIntensitySelector = UIF.Selector(WorldControlRow("WcIntensity", Loc.T("WC.WeatherIntensity"), null),
-                "WcIntensitySelector", new Il2CppStringArray(new[] { "0.05", "0.3", "0.6", "1.0" }), WorldIntensityIndex,
+                "WcIntensitySelector", (new[] { "0.05", "0.3", "0.6", "1.0" }), WorldIntensityIndex,
                 NativeIntAction(index =>
                 {
                     WorldIntensityIndex = Mathf.Clamp(index, 0, 3);
                     SetWorldStatus(PendingHint());
-                    UpdateRoomSaveButtons();
                 }), 150f);
             FitSelectorWidth(WorldIntensitySelector, new[] { "0.05", "0.3", "0.6", "1.0" }, 110f, 200f);
             AddWorldDefault(WorldIntensitySelector.transform.parent, "WcIntensityDefault", () =>
@@ -170,16 +166,14 @@ namespace MaydayHostControl
                 WorldIntensityIndex = 0;
                 WorldIntensitySelector.SetIndex(0);
                 SetWorldStatus(PendingHint());
-                UpdateRoomSaveButtons();
             }, () => WorldIntensityIndex == 0);
 
             WorldSpeedSelector = UIF.Selector(WorldControlRow("WcSpeed", Loc.T("WC.TimeSpeed"), null),
-                "WcSpeedSelector", new Il2CppStringArray(WorldSpeedNames()), WorldSpeedIndex,
+                "WcSpeedSelector", (WorldSpeedNames()), WorldSpeedIndex,
                 NativeIntAction(index =>
                 {
                     WorldSpeedIndex = Mathf.Clamp(index, 0, 3);
                     SetWorldStatus(PendingHint());
-                    UpdateRoomSaveButtons();
                 }), 150f);
             FitSelectorWidth(WorldSpeedSelector, WorldSpeedNames(), 110f, 200f);
             AddWorldDefault(WorldSpeedSelector.transform.parent, "WcSpeedDefault", () =>
@@ -187,14 +181,13 @@ namespace MaydayHostControl
                 WorldSpeedIndex = 0;
                 WorldSpeedSelector.SetIndex(0);
                 SetWorldStatus(PendingHint());
-                UpdateRoomSaveButtons();
             }, () => !WorldTimeControlActive);
 
             NativeSettingsSection(GuiContent, Loc.T("WC.Events"));
             var passengerDesc = EventInfoText(PassengerEventDesc[Mathf.Clamp(PassengerEventIndex, 0, PassengerEventDesc.Length - 1)]);
             var passengerControl = NewNativeSettingRow(GuiContent, "WcPassengerEvent", Loc.T("WC.PassengerEvents"), passengerDesc, 64f);
             var passengerSelector = UIF.Selector(passengerControl, "WcPassengerEventSelector",
-                new Il2CppStringArray(PassengerEventNames()), PassengerEventIndex,
+                (PassengerEventNames()), PassengerEventIndex,
                 NativeIntAction(index =>
                 {
                     PassengerEventIndex = Mathf.Clamp(index, 0, PassengerEventCommands.Length - 1);
@@ -209,7 +202,7 @@ namespace MaydayHostControl
             var specialDesc = EventInfoText(SpecialEventDesc[Mathf.Clamp(SpecialEventIndex, 0, SpecialEventDesc.Length - 1)]);
             var specialControl = NewNativeSettingRow(GuiContent, "WcSpecialEvent", Loc.T("WC.SpecialEvents"), specialDesc, 64f);
             var specialSelector = UIF.Selector(specialControl, "WcSpecialEventSelector",
-                new Il2CppStringArray(SpecialEventNames()), SpecialEventIndex,
+                (SpecialEventNames()), SpecialEventIndex,
                 NativeIntAction(index =>
                 {
                     SpecialEventIndex = Mathf.Clamp(index, 0, SpecialEventCommands.Length - 1);
@@ -225,12 +218,11 @@ namespace MaydayHostControl
 
             NativeSettingsSection(GuiContent, Loc.T("WC.PassengerAI"));
             WorldToiletSelector = UIF.Selector(WorldControlRow("WcToilet", Loc.T("WC.ToiletRate"), null),
-                "WcToiletSelector", new Il2CppStringArray(new[] { Loc.T("WC.Forbid"), "25%", "50%", "100%", "200%" }), WorldToiletIndex,
+                "WcToiletSelector", (new[] { Loc.T("WC.Forbid"), "25%", "50%", "100%", "200%" }), WorldToiletIndex,
                 NativeIntAction(index =>
                 {
                     WorldToiletIndex = Mathf.Clamp(index, 0, 4);
                     SetWorldStatus(PendingHint());
-                    UpdateRoomSaveButtons();
                 }), 170f);
             FitSelectorWidth(WorldToiletSelector, new[] { Loc.T("WC.Forbid"), "25%", "50%", "100%", "200%" }, 130f, 240f);
             AddWorldDefault(WorldToiletSelector.transform.parent, "WcToiletDefault", () =>
@@ -238,16 +230,14 @@ namespace MaydayHostControl
                 WorldToiletIndex = 3;
                 WorldToiletSelector.SetIndex(3);
                 SetWorldStatus(PendingHint());
-                UpdateRoomSaveButtons();
             }, () => WorldToiletIndex == 3);
 
             WorldTemperSelector = UIF.Selector(WorldControlRow("WcTemper", Loc.T("WC.Temper"), null),
-                "WcTemperSelector", new Il2CppStringArray(new[] { Loc.T("WC.CalmTemper"), Loc.T("WC.Normal"), Loc.T("WC.Angry") }), WorldTemperIndex,
+                "WcTemperSelector", (new[] { Loc.T("WC.CalmTemper"), Loc.T("WC.Normal"), Loc.T("WC.Angry") }), WorldTemperIndex,
                 NativeIntAction(index =>
                 {
                     WorldTemperIndex = Mathf.Clamp(index, 0, 2);
                     SetWorldStatus(PendingHint());
-                    UpdateRoomSaveButtons();
                 }), 170f);
             FitSelectorWidth(WorldTemperSelector, new[] { Loc.T("WC.CalmTemper"), Loc.T("WC.Normal"), Loc.T("WC.Angry") }, 130f, 240f);
             AddWorldDefault(WorldTemperSelector.transform.parent, "WcTemperDefault", () =>
@@ -255,16 +245,14 @@ namespace MaydayHostControl
                 WorldTemperIndex = 1;
                 WorldTemperSelector.SetIndex(1);
                 SetWorldStatus(PendingHint());
-                UpdateRoomSaveButtons();
             }, () => WorldTemperIndex == 1);
 
             WorldSleepSelector = UIF.Selector(WorldControlRow("WcSleep", Loc.T("WC.Sleep"), null),
-                "WcSleepSelector", new Il2CppStringArray(new[] { Loc.T("WC.Less"), Loc.T("WC.Normal"), Loc.T("WC.More") }), WorldSleepIndex,
+                "WcSleepSelector", (new[] { Loc.T("WC.Less"), Loc.T("WC.Normal"), Loc.T("WC.More") }), WorldSleepIndex,
                 NativeIntAction(index =>
                 {
                     WorldSleepIndex = Mathf.Clamp(index, 0, 2);
                     SetWorldStatus(PendingHint());
-                    UpdateRoomSaveButtons();
                 }), 170f);
             FitSelectorWidth(WorldSleepSelector, new[] { Loc.T("WC.Less"), Loc.T("WC.Normal"), Loc.T("WC.More") }, 130f, 240f);
             AddWorldDefault(WorldSleepSelector.transform.parent, "WcSleepDefault", () =>
@@ -272,7 +260,6 @@ namespace MaydayHostControl
                 WorldSleepIndex = 1;
                 WorldSleepSelector.SetIndex(1);
                 SetWorldStatus(PendingHint());
-                UpdateRoomSaveButtons();
             }, () => WorldSleepIndex == 1);
 
             NativeSettingsSection(GuiContent, Loc.T("WC.Maintenance"));
@@ -283,18 +270,21 @@ namespace MaydayHostControl
                 {
                     PendingAutoDispatch = !value;
                     SetWorldStatus(PendingHint());
-                    UpdateRoomSaveButtons();
                 }));
             WorldDispatchToggle.SetValue(!PendingAutoDispatch, true);
-            WorldDispatchToggle.Visual();
+            ToggleVisual(WorldDispatchToggle);
             WorldDispatchVisualRefreshFrame = Time.frameCount + 2;
             AddWorldDefault(dispatchControl, "WcDispatchDefault", () =>
             {
                 PendingAutoDispatch = false;
                 WorldDispatchToggle.SetValue(true, true);
                 SetWorldStatus(PendingHint());
-                UpdateRoomSaveButtons();
             }, () => !PendingAutoDispatch);
+
+            var cancelDispatchControl = NewNativeSettingRow(GuiContent, "WcCancelDispatchCountdown",
+                Loc.T("WC.CancelDispatchCountdown"), Loc.T("WC.CancelDispatchCountdownHelp"), 64f);
+            AddWorldButton(cancelDispatchControl, "WcCancelDispatchCountdownButton", Loc.T("WC.Stop"), ButtonStyle.Danger,
+                () => SetWorldStatus(CancelCurrentFlightSelectionCountdown()));
 
             var repairControl = NewNativeSettingRow(GuiContent, "WcRepair", Loc.T("WC.RepairAll"),
                 Loc.T("WC.RepairHelp"), 64f);
@@ -313,7 +303,7 @@ namespace MaydayHostControl
                     }
                 }));
             forceApToggle.SetValue(ForceAutopilot != null && ForceAutopilot.Value, true);
-            forceApToggle.Visual();
+            ToggleVisual(forceApToggle);
             ForceAutopilotToggle = forceApToggle;
             ForceAutopilotRefreshFrame = Time.frameCount + 1;
 
@@ -508,6 +498,19 @@ namespace MaydayHostControl
             return button;
         }
 
+        // 官方 1.x 把 UIToggle.Visual() 收成私有方法：反射调用，取不到就跳过（视觉刷新非关键路径）。
+        // 官方 1.x 的 WorldEnvironment.Hours 对外只读；用反射 setter 保留 Mod 的时间控制功能。
+        private static void SetWorldHours(float hours)
+        {
+            var env = WorldEnvironment.Instance;
+            if (env == null) return;
+            try
+            {
+                var setter = AccessTools.PropertySetter(typeof(WorldEnvironment), "Hours");
+                if (setter != null) setter.Invoke(env, new object[] { hours });
+            }
+            catch { }
+        }
         private static void AddWorldDefault(Transform control, string name, Action action, Func<bool> isDefault)
         {
             var button = NativeButton(control, name, Loc.T("WC.Default"), ButtonStyle.Ghost, 62f, 38f, action);
@@ -570,7 +573,7 @@ namespace MaydayHostControl
             try
             {
                 WorldDispatchToggle.SetValue(!PendingAutoDispatch, true);
-                WorldDispatchToggle.Visual();
+                ToggleVisual(WorldDispatchToggle);
                 Canvas.ForceUpdateCanvases();
             }
             catch (Exception e)
@@ -771,7 +774,6 @@ namespace MaydayHostControl
                 if (WorldTimeInputField != null) WorldTimeInputField.SetTextWithoutNotify(WorldTimeInput);
                 WorldTimeDirty = true;
                 SetWorldStatus(PendingHint());
-                UpdateRoomSaveButtons();
             }
             catch (Exception e) { SetWorldStatus(L("恢复默认时间失败: ", "Default time failed: ") + e.Message); }
         }
@@ -802,8 +804,7 @@ namespace MaydayHostControl
             {
                 var target = Mathf.Repeat(hour, 24f);
                 var before = WorldEnvironment.DevTime(string.Empty) ?? string.Empty;
-                WorldEnvironment.devHold = target;
-                WorldEnvironment.devSpeed = 1f;
+                SetWorldHours(target);
                 WorldTimeControlActive = true;
                 var after = WorldEnvironment.DevTime(string.Empty) ?? string.Empty;
                 if (!StatusHourMatches(after, target))
@@ -836,10 +837,10 @@ namespace MaydayHostControl
                 WorldTimeControlActive = true;
                 if (WorldTimeSpeed > 0f)
                 {
-                    var hold = (float)WorldEnvironment.devHold;
-                    if (hold < 0f || hold > 24f) WorldEnvironment.devHold = CurrentHour();
+                    var hold = WorldEnvironment.Instance != null ? (float)WorldEnvironment.Instance.Hours : CurrentHour();
+                    if (hold < 0f || hold > 24f) SetWorldHours(CurrentHour());
                 }
-                LogEvent("world-time-speed", "speed=" + WorldTimeSpeed + " hold=" + WorldEnvironment.devHold);
+                LogEvent("world-time-speed", "speed=" + WorldTimeSpeed + " hold=" + (WorldEnvironment.Instance != null ? WorldEnvironment.Instance.Hours.ToString("0.##") : "-"));
                 return WorldTimeSpeed <= 0f ? L("时间已暂停", "Time paused") : L("时间流速 ", "Time speed ") + WorldTimeSpeed.ToString("0.#") + "x";
             }
             catch (Exception e) { return L("设置流速失败: ", "Set speed failed: ") + e.Message; }
@@ -859,7 +860,7 @@ namespace MaydayHostControl
                 var effective = kind == WeatherKind.Calm ? LastWeatherSeverity : Mathf.Max(LastWeatherSeverity, 0.35f);
                 sync.weather = (byte)kind;
                 sync.severity = effective;
-                var state = Il2CppMayday.GameState.Instance;
+                var state = Mayday.GameState.Instance;
                 if (state != null) sync.weatherLeg = state.Leg;
                 sync.version++;
                 net.ServerSetSync(sync);
@@ -904,10 +905,10 @@ namespace MaydayHostControl
             try
             {
                 if (WorldTimeSpeed <= 0f) return;
-                var hold = (float)WorldEnvironment.devHold;
+                var hold = WorldEnvironment.Instance != null ? (float)WorldEnvironment.Instance.Hours : CurrentHour();
                 if (hold < 0f || hold > 24f) hold = CurrentHour();
                 hold = Mathf.Repeat(hold + BaseClockRate * WorldTimeSpeed * Time.deltaTime, 24f);
-                WorldEnvironment.devHold = hold;
+                SetWorldHours(hold);
             }
             catch { }
         }
@@ -918,8 +919,7 @@ namespace MaydayHostControl
             {
                 WorldTimeControlActive = false;
                 WorldTimeSpeed = 1f;
-                WorldEnvironment.devHold = -1;
-                WorldEnvironment.devSpeed = 1f;
+                
                 SetWorldStatus(L("时间已恢复游戏默认", "Time back to game default"));
             }
             catch (Exception e) { SetWorldStatus(L("恢复失败: ", "Reset failed: ") + e.Message); }
@@ -1082,9 +1082,42 @@ namespace MaydayHostControl
 
         // ---------------------------------------------------------- dispatch
 
+        private static string CancelCurrentFlightSelectionCountdown()
+        {
+            if (!NetworkServer.activeHost) return L("仅房主可停止当前航班选择倒计时", "Only the host can stop the flight-selection countdown");
+            try
+            {
+                var director = Mayday.Airport.GameDirector.Instance;
+                if (director == null) return L("当前没有可停止的航班选择倒计时", "No flight-selection countdown is currently available");
+                if (director.NetworkautoDispatchAt <= 0d) return L("当前没有正在进行的自动选航班倒计时", "No automatic flight-selection countdown is currently active");
+                director.NetworkautoDispatchAt = 0d;
+                LogEvent("auto-dispatch-countdown-canceled", "source=world-control-button");
+                return L("已停止当前航班选择倒计时；可手动选择目的地", "Flight-selection countdown stopped; choose a destination manually");
+            }
+            catch (Exception e)
+            {
+                Log?.LogWarning("[WorldControl] cancel flight-selection countdown failed: " + e.Message);
+                return L("停止航班选择倒计时失败: ", "Failed to stop flight-selection countdown: ") + e.Message;
+            }
+        }
+
         private static string SetAutoDispatch(bool disabled)
         {
             AutoDispatchBlocked = disabled;
+            var canceledCountdown = false;
+            if (disabled && NetworkServer.activeHost)
+            {
+                try
+                {
+                    var director = Mayday.Airport.GameDirector.Instance;
+                    if (director != null && director.NetworkautoDispatchAt > 0d)
+                    {
+                        director.NetworkautoDispatchAt = 0d;
+                        canceledCountdown = true;
+                    }
+                }
+                catch (Exception e) { Log?.LogWarning("[WorldControl] cancel pending auto dispatch failed: " + e.Message); }
+            }
             try
             {
                 if (AutoDispatchDisabledConfig != null)
@@ -1094,7 +1127,12 @@ namespace MaydayHostControl
                 }
             }
             catch (Exception e) { Log?.LogWarning("[WorldControl] save auto dispatch setting failed: " + e.Message); }
-            return disabled ? L("自动接单已关闭", "Auto dispatch disabled") : L("自动接单已开启", "Auto dispatch enabled");
+            if (disabled)
+            {
+                if (canceledCountdown) return L("自动接单已关闭，已取消待处理的自动选航班倒计时", "Auto dispatch disabled; pending auto-selection countdown canceled");
+                return L("自动接单已关闭", "Auto dispatch disabled");
+            }
+            return L("自动接单已开启", "Auto dispatch enabled");
         }
 
         // ------------------------------------------------------------ repair
@@ -1170,13 +1208,26 @@ namespace MaydayHostControl
         }
     }
 
-    [HarmonyPatch(typeof(Il2CppMayday.Airport.GameDirector), "AutoDispatch")]
+    [HarmonyPatch(typeof(Mayday.Airport.GameDirector), "AutoDispatch")]
     internal static class AutoDispatchPatch
     {
         [HarmonyPrefix]
         private static bool Prefix()
         {
             return !Plugin.AutoDispatchBlocked;
+        }
+    }
+
+    [HarmonyPatch(typeof(Mayday.Airport.GameDirector), "set_NetworkautoDispatchAt")]
+    internal static class AutoDispatchCountdownPatch
+    {
+        [HarmonyPrefix]
+        private static void Prefix(ref double __0)
+        {
+            if (Plugin.AutoDispatchBlocked && __0 > 0d)
+            {
+                __0 = 0d;
+            }
         }
     }
 }

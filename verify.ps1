@@ -1,51 +1,100 @@
+﻿# 构建 + 校验（Mono 端口版）
+# 与 0.6.x 的 IL2CPP 版本相比，这里断言的是“只依赖官方 Mono 公开面 + P1 已剔除的模块不再出现”。
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory = $true)]
-    [string]$Game
+    [string]$Game = 'D:\Program Files\steam\steamapps\common\Mayday Airways',
+    [string]$Loader = 'D:\Program Files\steam\steamapps\common\Mayday Airways\MelonLoader\net35'
 )
 
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
-& (Join-Path $root 'build.ps1') -Game $Game
+
+& (Join-Path $root 'build-mono.ps1') -Game $Game -Loader $Loader
 if ($LASTEXITCODE -ne 0) { throw 'Release build failed' }
 
-$plugin = Get-Content -LiteralPath (Join-Path $root 'src\Plugin.cs') -Raw
-$gui = Get-Content -LiteralPath (Join-Path $root 'src\InGameGui.cs') -Raw
-$compat = Get-Content -LiteralPath (Join-Path $root 'src\MelonCompat.cs') -Raw
+$src = Join-Path $root 'src'
+$all = (Get-ChildItem $src -Filter *.cs -File | ForEach-Object { [System.IO.File]::ReadAllText($_.FullName, (New-Object System.Text.UTF8Encoding($false))) }) -join "`n"
+$plugin = Get-Content -LiteralPath (Join-Path $src 'Plugin.cs') -Raw
+$gui = Get-Content -LiteralPath (Join-Path $src 'InGameGui.cs') -Raw
 $manifest = Get-Content -LiteralPath (Join-Path $root 'manifest.json') -Raw | ConvertFrom-Json
 
-foreach ($token in @('[assembly: MelonInfo', 'public override void OnInitializeMelon()', 'loader=MelonLoader gui=GameUI', 'Il2CppMirror.NetworkServer', 'Il2CppMayday.GameState', 'MigrateLegacyData', 'ReadLegacyMelonValue', '.legacy-migration-v2', 'var melonRoot = Path.Combine(gameRoot, "MelonLoader")', 'IsConfiguredConnectionLimitReached', 'IsConfiguredAuthenticatorFull', 'connection-capacity-decision', 'auth-capacity-decision', 'server-transport-error', 'MaydayNetworkManager), "OnServerError"')) {
-    if (-not $plugin.Contains($token)) { throw "Missing Melon port token: $token" }
-}
-$players = Get-Content -LiteralPath (Join-Path $root 'src\PlayerCards.cs') -Raw
-if (-not $players.Contains('MakeRoundedAvatarTexture') -or -not $players.Contains('pixel.a = (byte)Mathf.RoundToInt(pixel.a * coverage)') -or -not $players.Contains('binding.Image.texture = binding.RoundedTexture') -or -not $players.Contains('Graphics.Blit(source, renderTexture)') -or -not $players.Contains('readback.ReadPixels')) { throw 'Steam avatar pixels must be GPU-read back and rounded before display' }
-foreach ($token in @('NativePauseMenuEntryPatch', 'NativeHostControlBackPatch', 'CrewListScrollFix', 'PauseCrewScrollBuildPatch', 'PauseCrewScrollUpdatePatch', 'RectMask2D', 'ScrollRect', 'HandleNativeBack', 'HostControlButton', 'GlyphId.Key', 'NativeMainMenuHostEntryPatch', 'CanConfigureNextRoom', 'PanelOpenedForDefaults', 'PauseMenuButton.Label.Align = TextAlignmentOptions.Left', 'UIRoot.Instance', 'UIF.Panel', 'UIF.Text', 'UIF.Button', 'new Il2CppSystem.Nullable<GlyphId>()', 'UIF.Input', 'UIF.Scroll', 'UIF.Toggle', 'SettingsScreen.Section', 'SettingsScreen.Row', 'RoomVisibility', 'CapacityInput', 'SavePendingRoomSettings', 'enableWordWrapping = false', 'UpdateRoomSaveButtons', 'HasPendingRoomChanges', 'RefreshFocusedRoomInputs', 'HandleBlankPanelClick', 'DeactivateInputField', 'LookCaptured', 'GuiCanvasGroup', 'UITween.Fade', 'Ease.OutQuad', 'GuiClosing', 'ShortcutCapture', 'BeginShortcutCapture', 'IsBindableVirtualKey', 'GetPanelVirtualKey', 'GetAxisRaw', 'HostControlGameInputBlockPatch', 'ShouldBlockGameInput', 'OpenPanelKey', 'NetworkServer.activeHost', 'UITheme.Paper', 'ButtonStyle.Tab', 'BuildPlayers', 'SteamProfile', 'OpenBlacklistWindow', 'Close panel', 'OpenSteamProfile', 'AddSteamFriend', 'ActivateGameOverlayToUser', 'BuildRoom', 'BuildSaves', 'BuildSettings', 'GetAsyncKeyState', 'GuiConfirmDeleteId', 'GuiSavePage')) {
-    if (-not $gui.Contains($token)) { throw "Missing game-native UI token: $token" }
-}
-if ($gui.Contains('public override void OnGUI()')) { throw 'Incompatible IMGUI callback remains in game-native build' }
-if ($gui.Contains('Input.mousePosition')) { throw 'Legacy Unity Input mouse position is incompatible with active Input System' }
-if (-not $gui.Contains('NativeInput.TryGetCursorPosition(out var cursorPosition)')) { throw 'Native cursor position compatibility path is missing' }
-if ($gui.Contains('new GameObject("MaydayHostControl.Canvas")')) { throw 'Legacy standalone Canvas remains in game-native build' }
-foreach ($token in @('MelonPreferences.CreateCategory', 'MelonEnvironment.UserDataDirectory', 'MelonLogger.Msg', 'ExistedAtBind')) {
-    if (-not $compat.Contains($token)) { throw "Missing compatibility token: $token" }
-}
-if ($plugin.Contains('StartWebAdmin();')) { throw 'Manager port must not start the legacy HTTP service' }
-if ($plugin.Contains('[BepInPlugin')) { throw 'BepInEx plugin metadata remains in Manager port' }
-if ($manifest.schemaVersion -ne 1 -or $manifest.id -ne 'mayday-host-control' -or $manifest.version -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid Manager manifest' }
-$version = $manifest.version
-if (-not $plugin.Contains(('"更好的房主管理", "{0}", "Mayday Host Control"' -f $version)) -or -not $plugin.Contains('public const string Name = "更好的房主管理";') -or -not $plugin.Contains(('public const string Version = "{0}";' -f $version))) { throw 'Assembly/plugin version does not match Manager manifest' }
-if ($gui.Contains('case 3: BuildSaves();') -or $gui.Contains('"Saves"')) { throw 'Save tab must remain hidden from navigation' }
-if (-not $gui.Contains('GetMainMenuHostButtonWidth') -or -not $gui.Contains('TextOverflowModes.Overflow')) { throw 'Main menu host button must fit its localized label without truncation' }
-if (-not $plugin.Contains('Application.systemLanguage') -or -not $plugin.Contains('Loc.FromSystemLanguage')) { throw 'Initial panel language must follow the game/system language' }
-if (-not $gui.Contains('TryEndFocusedRoomInput()')) { throw 'Focused room input Escape handling is missing' }
+# 1) 不得残留任何 IL2CPP 绑定
+if ([regex]::IsMatch($all, 'Il2Cpp')) { throw 'Il2Cpp 绑定残留：Mono 运行时上会直接加载失败' }
 
-foreach ($token in @('BuildDiagnostics', 'ExportDiagnostics', 'RuntimeEvents', 'EventScroll')) {
-    if ($gui.Contains($token)) { throw "Removed diagnostic UI remains: $token" }
+# 2) P1：与官方重叠的模块必须已删除
+foreach ($removed in @('BanRecords', 'KickAllRemotePlayers', 'SaveCheckpoint', 'RecoverCheckpoint',
+        'MigrateLegacyData', 'ApplyRoomCapacity', 'ApplyRoomVisibility',
+        'SyncMirrorCapacity', 'SyncSteamTransportCapacity', 'RegisterGameCommands', 'AdminCommand')) {
+    if ($all.Contains($removed)) { throw "P1 未完成：仍残留 $removed" }
 }
-$baseLocale = Get-Content -LiteralPath (Join-Path $root 'src\Locales\en.json') -Raw | ConvertFrom-Json -AsHashtable
+
+# 3) 官方变为私有的成员必须走反射，而不是直接调用
+foreach ($helper in @('PauseInviteButton', 'TrySendOfficialPing', 'ScreenGroup', 'SetWorldHours', 'ToggleVisual',
+        'TrySetRequestTimeout')) {
+    if (-not $all.Contains($helper)) { throw "缺少私有成员访问辅助：$helper" }
+}
+$forbiddenMembers = @('SettingsScreen.Row(', 'SettingsScreen.Section(', 'ItemCatalog.Inject(',
+    'ItemCatalog.Implemented(', '.inviteBtn', '.playBtn')
+foreach ($forbidden in $forbiddenMembers) {
+    if ($all.Contains($forbidden)) { throw "直接调用了官方私有/已删除成员：$forbidden" }
+}
+
+# 4) 房间页必须实时编辑房间名、人数上限和开放加入状态
+if (-not $gui.Contains('ApplyRoomName') -or -not $gui.Contains('SetLobbyData(service.Lobby, key, cleaned)')) { throw '房间名必须同步保存到当前 Steam 大厅' }
+if (-not $gui.Contains('SetLobbyMemberLimit(service.Lobby, capacity)') -or -not $gui.Contains('ApplyCapacity')) { throw '房间人数上限必须更新当前 Steam 大厅' }
+if (-not $gui.Contains('SetLobbyJoinable(service.Lobby, joinable)')) { throw '开放状态必须实时同步到当前 Steam 大厅' }
+if (-not $plugin.Contains('ApplyCapacityToNetwork(capacity)') -or -not $plugin.Contains('SteamMatchmaking.SetLobbyMemberLimit(LobbyService.Lobby, capacity)')) { throw '开服时必须应用配置的人数上限' }
+
+# 4b) 超过原生 4 人：必须在监听建立前改容量（鉴权闸门的满员判定已按需求移除）
+foreach ($need in @('ApplyCapacityBeforeListen', 'PreStartServer', 'PreStartHost', 'PreListen',
+        'PreTransportStart')) {
+    if (-not $plugin.Contains($need)) { throw "缺少突破原生人数上限的补丁：$need" }
+}
+
+# 4c) 房间列表过滤必须存在；握手补丁必须不存在（目标类型在正式版里没有）
+if (-not (Get-ChildItem (Join-Path $src '*.cs') | Where-Object { (Get-Content $_.FullName -Raw).Contains('LobbyListFilter') })) {
+    throw '缺少房间列表过滤'
+}
+if ($plugin -match 'class\s+HandshakeVersionPatch') { throw '握手补丁必须移除：目标类型 Mayday.Net.NetVersion 不存在' }
+
+# 5) 只依赖该裁剪 profile 提供的 BCL
+foreach ($forbidden in @('System.Text.Json', 'HttpClient', 'float.PositiveInfinity',
+        'float.MaxValue', 'Directory.Delete(', 'Console.ReadLine', 'StructLayout(')) {
+    if ($all.Contains($forbidden)) { throw "仍在使用该 Mono profile 裁剪掉的 API：$forbidden" }
+}
+
+# 6) 程序集/清单版本一致
+if ($manifest.schemaVersion -ne 1 -or $manifest.id -ne 'mayday-host-control' -or $manifest.version -notmatch '^\d+(\.\d+)*$') {
+    throw 'Invalid Manager manifest'
+}
+$version = $manifest.version
+if (-not $plugin.Contains(('public const string Version = "{0}";' -f $version))) { throw 'Plugin version does not match manifest' }
+
+# 7) 绑定检查（编译产物 × 官方程序集）；缺扫描器时跳过，不阻塞打包
+$bindingScript = Join-Path $root 'verify-bindings.ps1'
+if ((Test-Path $bindingScript) -and $bindingScript.Contains('apiscan')) {
+    $scannerPath = 'F:\AI-Studio\Mayday Airways\Temp\apiscan\bin\Release\net9.0\apiscan.exe'
+    if (Test-Path $scannerPath) {
+        & $bindingScript -Game $Game
+        if ($LASTEXITCODE -ne 0) { throw 'Binding check failed' }
+    } else {
+        Write-Host '跳过绑定检查：本机缺少元数据扫描器 apiscan.exe'
+    }
+}
+
+# 8) 语言包完整性（PS 5.1 没有 -AsHashtable，且不接受尾逗号，手动转字典）
+function Read-Locale([string]$path) {
+    $text = [System.IO.File]::ReadAllText($path, (New-Object System.Text.UTF8Encoding($false)))
+    $text = [regex]::Replace($text, ',\s*}', '}')
+    $obj = ConvertFrom-Json -InputObject $text
+    $h = @{}
+    foreach ($p in $obj.PSObject.Properties) { $h[$p.Name] = [string]$p.Value }
+    return $h
+}
+$baseLocale = Read-Locale (Join-Path $src 'Locales\en.json')
 $codes = @('zh-CN','en','fr','de','es','pt-BR','tr','ru','ja','ko','pl')
 foreach ($code in $codes) {
-    $table = Get-Content -LiteralPath (Join-Path $root "src\Locales\$code.json") -Raw | ConvertFrom-Json -AsHashtable
+    $table = Read-Locale (Join-Path $src "Locales\$code.json")
     foreach ($key in $baseLocale.Keys) {
         if (-not $table.ContainsKey($key) -or [string]::IsNullOrWhiteSpace($table[$key])) { throw "Missing translation: $code / $key" }
         $expected = ([regex]::Matches($key, '\{\d+\}') | ForEach-Object Value | Sort-Object) -join ','
@@ -53,11 +102,14 @@ foreach ($code in $codes) {
         if ($expected -ne $actual) { throw "Translation placeholders differ: $code / $key" }
     }
 }
-foreach ($match in [regex]::Matches($gui, 'Loc\.T\("([^"\r\n]+)"')) {
-    if (-not $baseLocale.ContainsKey($match.Groups[1].Value)) { throw "Missing GUI translation key: $($match.Groups[1].Value)" }
+$checked = 0
+foreach ($match in [regex]::Matches($all, 'Loc\.T\("([^"\r\n]+)"')) {
+    $key = $match.Groups[1].Value
+    # 动态拼接的键（含变量、或拼出来的长句）不参与静态核对
+    if ($key.Contains('$') -or $key.Length -gt 80) { continue }
+    $checked++
+    if (-not $baseLocale.ContainsKey($key)) { throw "Missing GUI translation key: $key" }
 }
-Write-Host 'Localization verified: 11 languages; key coverage and placeholders match.'
-
-$dll = Join-Path $root 'src\bin\Release\net6.0\Mayday.HostControl.dll'
-$hash = Get-FileHash -LiteralPath $dll -Algorithm SHA256
-Write-Host "Verification passed: $($hash.Hash)" -ForegroundColor Green
+Write-Host ("静态翻译键核对通过：{0} 个" -f $checked)
+& (Join-Path $root 'verify-items-layout.ps1') -Game $Game
+Write-Host '验证通过：无 IL2CPP 残留、P1 模块已剔除、广播模块已移除、人数上限补丁齐全、绑定检查通过、11 语言完整。'

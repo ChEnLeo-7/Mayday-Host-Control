@@ -1,232 +1,231 @@
-# 现已发布房主管理 1.1.0
-> 源码还没发布，下个版本一起发布，现有模组加载器无法安装1.1.0，需要使用MYC模组加载器https://github.com/mutterdeyu/MYC_Mod_Loader
-> qq群：1137830754
+# 更好的房主管理 · Better Host Management
 
+> Mayday Airways 的房主增强模组：房间设置、玩家管理、举报黑名单、物品与航段工具，全部收在一个面板里。
 
+![version](https://img.shields.io/badge/version-1.2.0-1f6feb)
+![game](https://img.shields.io/badge/game-Mayday%20Airways-0ea5e9)
+![loader](https://img.shields.io/badge/MelonLoader-0.7.x-8b5cf6)
+![license](https://img.shields.io/badge/license-MIT-22c55e)
 
-# 更好的房主管理 0.6.0
+**其他语言 / Other languages:** [English](README-en.md)
 
-[English](README.en.md) | 简体中文
+---
 
-> [!IMPORTANT]
-> **安装前置：** 本 Mod 必须通过 [Mayday 模组管理器](https://github.com/LS3213/Mayday-Mod-Manager)（作者 **lansi**）安装并启用。请先安装管理器，再在游戏主菜单的 **MOD 管理 → 添加 MOD** 中导入 `.maydaymod`；只把包文件放进游戏目录不会加载。
+## 目录
 
-面向 **Mayday Mod Manager 1.2.6 / MelonLoader 0.7.3** 的房主管理 Mod。房主安装后可管理房间；加入他人房间的成员如果也安装，可打开面板使用本地功能（总览、语言/快捷键/更新检查、游戏内相机/HUD、房员广播等），但踢人、刷物品、房间设置等房主操作仍不可用。
+- [功能特性](#功能特性)
+- [安装](#安装)
+- [使用](#使用)
+- [快捷键](#快捷键)
+- [生成的文件](#生成的文件)
+- [从源码构建](#从源码构建)
+- [项目结构](#项目结构)
+- [常见问题](#常见问题)
+- [反馈与社区](#反馈与社区)
+- [许可](#许可)
 
-> 非官方 Mod，与游戏开发商/发行商无关。使用前请阅读“限制”，并遵守游戏及 MelonLoader、Harmony 等相关条款。
+---
 
-## 界面预览
-
-以下为**简体中文**界面截图；英文界面见 [English](README.en.md)。面板共支持 11 种语言。
-
-<p align="center">
-  <img src="assets/screenshots/zh/overview.png" width="49%" alt="总览页" />
-  <img src="assets/screenshots/zh/players.png" width="49%" alt="玩家页" />
-</p>
-<p align="center">
-  <img src="assets/screenshots/zh/room.png" width="49%" alt="房间页" />
-  <img src="assets/screenshots/zh/items.png" width="49%" alt="物品页" />
-</p>
-<p align="center">
-  <img src="assets/screenshots/zh/settings.png" width="49%" alt="设置页" />
-</p>
-
-## 功能
-
-- 游戏内原生 UI；无网页端、无本地 HTTP 服务、无外部依赖。
-- **总览**：在线远程玩家、房间容量、允许加入、航班阶段/航段/资金。
-- **玩家**：踢出、全部踢出、淘汰、全部淘汰、一键复活、拉黑/解除、Steam 资料/加好友。
-- **房间**：实时房间名、容量 1-250、允许加入、Private/FriendsOnly/Public 可见性。
-- **物品**：物品网格、按名称/ID/分类搜索、按 ID 刷出、发放设置（目标玩家/数量/背包或地面）、收藏与收藏页。
-- **设置**：11 种面板语言、快捷键重绑定、检查更新（读取 GitHub Releases）。
-- **相机与 HUD**：第三人称、自由相机、HUD 隐藏和相机/玩家控制切换；玩家在飞机驾驶位或机场地面载具上时，相机跟随对应对象。
-- **更新检查**：房主首次在房间内打开“设置”页时自动检查一次；之后只能手动点击。发现新版本时按钮变红，点击用默认浏览器打开对应 Release 页面，不自动下载或安装。
-- **大厅预设**：保存下次开房的名称、容量、允许加入和可见性。
-- **房员模式**：非房主成员安装后可打开面板的“总览 / 设置”，使用本地相机/HUD/标点、语言和快捷键等。房员广播（F9）优先通过房主转发；若房主是未安装 Mod 的原版游戏，则自动改用原版标点文字：文字会作为 40 字以内的标点标签显示给房间内所有玩家，包括房主和未安装 Mod 的玩家。玩家/房间/物品页与房主权限操作仍关闭。
-- 黑名单持久化；管理操作写入日志。
-- 航班存档暂未集成；未来可能整合 lansi 的存档管理。
-
-## 环境要求
-
-- Mayday Airways（当前游戏/Demo 版本）。
-- Mayday Mod Manager 1.2.6。
-- MelonLoader 0.7.3。
-- .NET 6 SDK（仅从源码构建时需要）。
-- 房主安装用于房间管理；房员安装可使用本地功能（房主权限操作仍不可用）。不要同时安装旧 BepInEx HostAdmin/Deep Save。
-
-## 安装
-
-1. 通过 Manager 导入 `Mayday-Host-Control-0.6.0.maydaymod`，启用并重启游戏。
-2. 由安装 Mod 的玩家创建房间；房员也需要安装才能打开本地功能页。
-3. 打开入口：
-   - 房间内：暂停菜单（机长菜单）中“邀请好友”旁的钥匙图标“更好的房主管理”。
-   - 大厅主菜单：右上角“更好的房主管理”，默认进入“下次开房设置”。
-   - 默认快捷键 `F8`，可在“设置”页重绑定。
-   - `Esc` 关闭；房间输入框聚焦时，第一次 `Esc` 结束编辑，第二次关闭面板。
-4. 加入他人房间的房员：安装后可打开面板，默认只显示“总览 / 设置”；“玩家 / 房间 / 物品”页和房主权限操作不可用。房员广播（F9）在房主装有 0.5.167+ 时走房主转发；房主是原版/旧版时自动改为原版标点文字，无需房主安装 Mod。标点文字是 40 字以内的世界标点，约 7 秒消失，最多同时 8 条，不是聊天记录。
-
-## 面板
-
-### 总览
-
-- **房间状态**：在线远程玩家、房间容量、允许加入；容量卡片会对比 Steam Lobby、Manager、Network 三处上限。
-- **航班状态**：阶段、航段、资金。
-- 不在 Steam Lobby 中时，容量卡片会提示使用当前配置。
-
-### 玩家
-
-- 在线远程玩家列表：头像、名称、存活/淘汰/未初始化状态。
-- 单人操作：Steam 资料、加好友、淘汰、复活、踢出、拉黑。
-- 底部批量操作：全部淘汰、全部踢出、**全部复活**、黑名单、关闭面板。
-- “全部复活”只在至少一名在线远程玩家处于淘汰状态时出现；按钮宽度按当前语言文本测量，不固定；房主自身不在复活范围内。
-- 黑名单窗口可查看记录、打开资料页或解除拉黑。
-- 批量操作不会影响房主自身。
+## 功能特性
 
 ### 房间
 
-- 房间名称（最多 48 个字符）。
-- 人数上限 1-250；Steam 或游戏自身可能有更低上限，保存时以 Steam Lobby 实际接受值为准。
-- 允许加入：关闭后新玩家不能进入，已在房间内的玩家不受影响。
-- 可见性：仅邀请 / 仅好友 / 公开。实时修改 Steam Lobby 类型，外部列表传播由 Steam 完成。
-- 保存 / 保存并应用会依次应用修改；失败项写入日志。可见性选择器回切原选项时不会保留错误的待保存值。
-- 在大厅打开时为“下次开房设置”，保存后写入本地配置，下次创建房间时应用。
+| 功能         | 说明                                                 |
+| ---------- | -------------------------------------------------- |
+| 房间名称       | 与 Steam 大厅双向同步，改名即时生效                              |
+| 人数上限       | 1–250 可调，同时改写 Steam 大厅槽位、`NetworkManager` 与传输层监听上限 |
+| 允许加入 / 可见性 | 公开、仅好友、仅邀请；可随时开关房门                                 |
+| Steam 房间搜索 | 面板内直接列出 Steam 当前公开房间，按官方顺序显示，可一键加入                 |
+| 隐藏上锁房间     | 房间列表里过滤掉带密码的房间                                     |
 
-### 物品
+### 游戏性
 
-- 搜索框匹配物品名称、物品 ID 与分类名；右侧“按 ID”可直接输入 ID 刷出（特殊物品需再点一次确认）。
-- 分类筛选：全部、客舱、厨房、清洁、维修、行李、货箱、杂项；选中项高亮，悬浮时底色加深。
-- 物品网格每行 5 个，滚轮滚动；单击选中，底部栏显示物品图标、名称与分类。
-- 底部操作：刷出 1 件（数量在发放设置里调整）、发放设置入口（齿轮 + 当前目标/投放摘要）、收藏星标。
-- 发放设置弹窗：物品大图与 ID（点击复制）、目标玩家、数量 1-99、投放位置（背包/地面）。
-- 发放前检查目标背包空位；背包放不下的部分掉落在目标旁边，结果回显在底部栏。
+| 选项 | 档位 | 作用 |
+| --- | --- | --- |
+| 乘客食欲 | 25% / 50% / 100% / 150% | 调整乘客点餐频率（`pax.request` 的导演权重） |
+| 上厕所频率 | 25% / 50% / 100% / 150% | 调整乘客内急累积速度（`pax.bladder`） |
+| 乘客抽烟人数 | 25% / 50% / 100% / 150% | 调整同时在册抽烟乘客的上限（1 人 / 2 人档位按比例换算） |
 
-### 收藏
+100% 为游戏原值，改动只对房主（服务端）生效。
 
-- 物品页右上角“☆ 收藏”进入收藏页；在收藏页内按钮显示为实心 ★。
-- 底部栏星标可收藏/取消收藏当前物品，收藏结果持久化到本地配置。
-- 收藏页只列出已收藏物品：左上返回完整物品页，右上显示已收藏数量；空收藏时显示提示。
-- 收藏页没有搜索与分类筛选，避免与收藏集合混淆。
+### 玩家
 
-### 设置
+- 玩家列表显示真实昵称、头像与 SteamID，**房主置顶**
+- 单个玩家：传送、查看资料、加好友、举报
+- 批量：全部传送到房主、全部踢出
+- 举报窗口：选择原因（外挂 / 炸房 / 故意释放噪音 / 捣乱），可只举报，也可举报并拉黑踢出
+- 黑名单管理器：查看、添加、删除、来源标签（本地 / 同步 / 本地&同步），支持手动触发同步
 
-- 面板语言：简体中文、English、Français、Deutsch、Español、Português (Brasil)、Türkçe、Русский、日本語、한국어、Polski。切换即时生效并保存。
-- 面板快捷键：点击后按下新键绑定，`Esc` 取消。
+### 黑名单与举报
 
-### 更新
+- 本地黑名单保存在游戏目录 `blacklist\blacklist.json`
+- 在线名单由服务器下发，保存在 `blacklist\online-blacklist.json`，进游戏后立即拉取，之后每分钟检查一次
+- 命中的玩家在加入时被拒绝；被移除的条目会记入抑制名单，不会被服务器再次塞回来
+- 举报会先本地留档，再上传到作者服务器；上传失败的会每 30 秒自动补传
 
-- 行内显示当前版本，右侧按钮依次表示：`检查更新` → `检查中…` → `已是最新` / `新版本 x.y.z`（红色）/ `尚未发布 Release` / `检查失败 · 重试`。
-- **自动检查**：房主在本机房间内首次打开“设置”页时自动查一次（每个游戏会话只触发一次）；之后再打开不会自动查。
-- **手动检查**：随时点击按钮；检查期间按钮禁用，避免重复请求。
-- 有新版本时按钮变红，点击用默认浏览器打开 GitHub Release 页面；本 Mod 不下载、不替换文件、不静默安装，更新仍由 Mod Manager 负责。
-- 版本来源：`GET https://api.github.com/repos/ChEnLeo-7/Mayday-Host-Control/releases/latest` 的 `tag_name`，取其中的 `x.y.z` 与本地版本比较；Release tag 统一使用 `v<版本>`（如 `v0.6.0`）。
-- 请求超时 6 秒；无网络、限流或尚无 Release 都只会在行内提示，不影响面板其它功能。
+### 工具
 
-### 存档功能（暂未集成）
+- **物品生成器**：按名称或 ID 搜索、收藏常用物品，可直接给指定玩家或丢到地上，可指定数量与目的地
+- **航段存档**：创建 / 恢复 / 删除检查点；地面存档精确还原，空中存档安全返回出发机场
+- **总览**：航班阶段、航段、人数、上限一致性（Steam / 管理器 / 网络）、恢复状态一览
+- **第三人称 / 灵魂出窍**：第三人称视角、自由飞行摄像机，切换后角色保持原姿态但不接受操作
+- **强制自动驾驶**、**隐藏 HUD**、**Ping 瞄准相机** 等主机辅助开关
+- **主菜单群组按钮**：QQ 群 / Telegram 群直达
+- **更新检查**：读取 GitHub 最新 tag，一键下载并覆盖安装
 
-当前版本**不提供**航班存档/恢复功能，导航中也没有存档页；旧存档相关代码不再作为本版本的功能对外说明。
+---
 
-未来版本可能会整合或兼容 **lansi** 的 [存档管理（Mayday Save）](https://github.com/LS3213/Mayday-Mod-Manager/tree/main/mods/mayday-save)。在整合完成前，如需保存/恢复航班，请直接安装并使用 lansi 的存档模组，并留意两个模组的版本与兼容说明；不要同时依赖两套未协调的存档逻辑。
+## 安装
 
-## 数据与隐私
+### 前置条件
 
-- 数据目录：`UserData/MaydayHostControl/`，包含配置、黑名单、玩家标签、历史检查点和诊断包。
-- 插件只读检查仍留在游戏目录中的旧 `BepInEx/config` 存档，不移动、不删除。
-- 不启动任何本地 HTTP 服务；Steam 资料按钮会打开 Steam Overlay 或浏览器链接。
-- 检查更新只会向 `api.github.com` 请求最新 Release（请求头里只有 User-Agent 与本地版本号），不上传 SteamID、玩家名或任何本地文件；不检查时不发起任何网络请求。
-- 日志和诊断包可能包含 SteamID、玩家名；分享前请自行脱敏。
+1. 已安装 **Mayday Airways**（Steam 正式版）
+2. 已安装 **MelonLoader 0.7.x**（Mono 运行时）
+3. 游戏内已启用 **Mayday 包管理器**（`Mods\Mayday.PackageManager.dll`）
+
+### 安装步骤
+
+1. 从 [Releases](https://github.com/ChEnLeo-7/Mayday-Host-Control/releases) 下载最新的 `.maydaymod` 文件
+2. 启动游戏，打开模组包管理器
+3. 点击 **导入**，选择下载好的 `.maydaymod`（也接受 `.zip`）
+4. 启用该包，重启游戏
+
+安装后文件位于：
+
+```text
+Mayday Airways/
+└─ Mods/
+   └─ MaydayPkg.mayday-host-control/
+      ├─ manifest.json
+      └─ Mods/
+         └─ Mayday.HostControl.dll
+```
+
+> 只有**房主**（本机开房）才能使用管理功能；作为普通玩家加入时面板会提示不可用。
+
+---
+
+## 使用
+
+按 **F8** 打开面板（快捷键可在「设置 → 输入设置」里改）。面板分五个页签：
+
+| 页签 | 内容 |
+| --- | --- |
+| 总览 | 航班与房间状态、各类上限是否一致 |
+| 玩家 | 玩家列表、传送、举报、黑名单管理 |
+| 房间 | 房间名、人数、可见性、游戏性、资金与里程、Steam 房间搜索 |
+| 物品 | 物品生成器 |
+| 设置 | 主机权限、复活、语言、快捷键、更新检查 |
+
+---
+
+## 快捷键
+
+| 默认按键 | 功能 | 是否可改 |
+| --- | --- | --- |
+| `F8` | 打开 / 关闭面板 | 是 |
+| `H` | 开关灵魂出窍（自由摄像机） | 是 |
+| `J` | 灵魂出窍时切换「操作相机 / 操作角色」 | 是 |
+| `G` | 强制自动驾驶 | 是 |
+| `K` | 隐藏 HUD | 是 |
+
+灵魂出窍时：角色**不接受任何输入**，但姿态与动作照常同步给其他玩家；摄像机可用 WASD + 鼠标自由飞行，第一人称手臂不显示。
+
+---
+
+## 生成的文件
+
+| 路径 | 内容 |
+| --- | --- |
+| `blacklist\blacklist.json` | 本地黑名单 |
+| `blacklist\online-blacklist.json` | 服务器下发的同步名单 |
+| `blacklist\online-dismissed.json` | 已手动删除、不再回填的条目 |
+| `blacklist\report\` | 待上传的举报留档，上传成功后自动删除 |
+| `Mods\_updates\` | 自动更新下载的安装包 |
+
+---
 
 ## 从源码构建
 
-需要 .NET 6 SDK，以及已由 MelonLoader 首次启动生成 `MelonLoader/Il2CppAssemblies` 的游戏目录。源码仓库不包含游戏程序集。
+需要 .NET SDK（含 C# 编译器）与已安装的游戏本体（用于引用游戏程序集）。
 
 ```powershell
-.\build.ps1 -Game "C:\Path\To\Mayday Airways Demo"
-.\verify.ps1 -Game "C:\Path\To\Mayday Airways Demo"
-.\package.ps1 -Game "C:\Path\To\Mayday Airways Demo"
+dotnet build .\src\MaydayHostControl.csproj -c Release `
+  -p:GameDir="D:\Program Files\steam\steamapps\common\Mayday Airways" `
+  -p:LoaderDir="D:\Program Files\steam\steamapps\common\Mayday Airways\MelonLoader\net35" `
+  -p:GenerateTargetFrameworkAttribute=false `
+  -o .\src\bin\Release
 ```
 
-- `build.ps1` 编译到 `src\bin\Release\net6.0\Mayday.HostControl.dll`；加 `-Deploy` 会复制到游戏的 `Mods\MaydayPkg.mayday-host-control`。
-- `verify.ps1` 构建并校验 11 种语言的键和占位符。
-- `package.ps1` 读取 `manifest.json` 的版本号，生成 `dist\Mayday-Host-Control-<版本>.maydaymod`（当前为 `0.6.0`），并输出 SHA256。
+打包（会先跑静态校验，再压缩成 `.maydaymod`）：
 
-## 仓库结构
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\package.ps1 `
+  -Game "D:\Program Files\steam\steamapps\common\Mayday Airways"
+```
+
+产物：`dist\Mayday-Host-Control-1.2.0.maydaymod`
+
+> `.ps1` 文件必须保存为 **UTF-8 with BOM**，否则 Windows PowerShell 5.1 会按 GBK 解析导致中文乱码。
+
+---
+
+## 项目结构
 
 ```text
-.
-├─ build.ps1 / verify.ps1 / package.ps1
-├─ manifest.json
-├─ README.md / README.en.md
-└─ src/
-   ├─ Plugin.cs / InGameGui.cs / ItemBrowser.cs / ItemNameLocalization.cs
-   ├─ PlayerCards.cs / PlayerModeration.cs
-   ├─ Localization.cs / MelonCompat.cs / SmoothListScroll.cs
-   ├─ MaydayHostControl.csproj
-   └─ Locales/（11 个 JSON）
+src/
+├─ Plugin.cs               入口、配置、容量补丁、握手与大厅同步
+├─ InGameGui.cs            面板框架、房间页、总览页、设置页、更新检查
+├─ PlayerCards.cs          玩家列表与卡片操作
+├─ PlayerModeration.cs     踢出 / 拉黑 / 淘汰
+├─ PlayerReport.cs         举报窗口
+├─ BlacklistWindow.cs      黑名单管理器窗口
+├─ ReportMod.cs            黑名单存储、举报上传、在线名单同步（S3 + curl）
+├─ ItemBrowser.cs          物品生成器
+├─ WorldControl.cs         世界与航段状态操作
+├─ ThirdPersonCamera.cs    第三人称与灵魂出窍
+├─ ForceAutopilot.cs       强制自动驾驶
+├─ HudVisibility.cs        HUD 开关
+├─ PingAimCamera.cs        Ping 点瞄准相机
+├─ PlayerTeleport.cs       传送
+├─ LobbySearch.cs          Steam 房间搜索
+├─ LobbyListFilter.cs      上锁房间过滤
+├─ GameplayTuning.cs       游戏性档位（食欲 / 厕所 / 抽烟）
+├─ Localization.cs         本地化加载
+├─ Locales/                11 种语言
+└─ ZipExtract.cs           极简 zip 读取（自动更新用）
 ```
 
-## 更新记录
+---
 
-### 0.6.0 更新内容
+## 常见问题
 
-- 新增第三人称和自由相机：飞机驾驶位使用飞机跟随镜头，机场行李牵引车等地面载具使用对应车辆镜头，普通状态使用玩家镜头。
-- 修复自由相机退出后偶发的第一人称视角错误，退出时恢复相机朝向和进入自由相机前保存的视图状态。
-- 新增自由相机中的玩家控制切换、HUD 隐藏和相机自由观察支持。
-- 扩展房员本地功能和标记广播：成员可使用总览、设置以及本地相机、HUD、标记和广播功能，房主权限仍按房间身份控制。
-- 整合玩家、房间、物品管理和多语言界面更新，完善版本检查、构建验证与 0.6.0 发布包流程。
+**面板打不开 / 提示「仅可在本机为房主的房间内打开」**
+只有本机创建房间（单人房也算）时才能使用管理功能。
 
-### 0.5.68
+**房间在 Steam 列表里显示的人数上限不对**
+Steam 大厅槽位、`NetworkManager.maxConnections` 与传输层监听是三个独立上限，模组会同时改写；若某个环节被游戏重新初始化，重新应用一次人数即可。
 
-- 新增“检查更新”：设置页新增“更新”分区，读取 GitHub Releases 的最新版本并与本地版本比较。
-- 房主首次在房间内打开设置页时自动检查一次；之后仅在手动点击时检查。
-- 有新版本时按钮变红并显示 `新版本 x.y.z`，点击用默认浏览器打开对应 Release 页面；不自动下载或安装。
-- 请求超时、无网络、限流或尚无 Release 都会在行内提示，不影响面板其它功能。
+**举报上传失败**
+游戏自带的 Mono 是裁剪版，没有可用的 TLS，模组改用系统 `curl.exe` 上传。若系统 curl 缺失或被杀软拦截会失败，举报会留在 `blacklist\report\` 里，恢复后自动补传。
 
-### 0.5.67（相对 0.5.27 的主要变化）
+**在线名单同步不到新条目**
+服务器每分钟检查一次；面板里的「同步」按钮可立即触发。确认网络能访问服务器后再试。
 
-- 新增“物品”页：物品网格、名称/ID/分类搜索、按 ID 刷出、发放设置（目标玩家/数量/背包或地面）。
-- 新增收藏：物品可收藏，收藏页集中查看，结果持久化到本地配置。
-- 物品名称随面板语言本地化；未知物品回退为游戏原名或 ID。
-- 界面细节：分类标签悬浮底色加深、发放设置入口去掉底板且只在物品页显示、收藏星标改用原生图标并居中。
-- 移除旧版网页管理端遗留代码：删除 `admin.html`、`AdminWebPage.cs`，以及 `Plugin.cs` 中未启用的 `HttpListener` 监听、`/api/*` 处理、请求模型与状态快照缓存（合计约 300 行）。该网页端在 Manager 版本中从未启动，面板功能与游戏内行为不变，同时去掉了每次 UI 刷新时的状态 JSON 序列化开销。
+**被杀毒软件报毒**
+模组会调用 `curl.exe` 联网并读写游戏目录内的 JSON 文件，行为上确实像「下载器」。源码完全公开，可自行审计并构建。
 
-### 0.5.27
+---
 
-- 修复房间可见性选择器回切原选项后仍保留错误待保存值的问题。
-- 新增“全部复活”按钮：任一在线远程玩家被淘汰时显示，宽度按语言自适应。
-- 版本号更新。
+## 反馈与社区
 
-## 限制
+- 问题反馈：[Issues](https://github.com/ChEnLeo-7/Mayday-Host-Control/issues)
+- QQ 群：<https://qm.qq.com/q/jz2MkYLvl6>
+- Telegram：<https://t.me/maydayairways>
 
-- 游戏更新可能导致原生 UI/反射调用失效。
-- 面板会释放鼠标，但不能保证拦截游戏全部飞行输入；操作前应暂停游戏或离开驾驶位。
-- 房主可打开全部页面；房员安装后可打开“总览 / 设置”（仅本地功能），玩家/房间/物品页及房主权限操作不可用。房主无 Mod 时房员文字只能走原版标点标签，不是真正的全屏聊天。
-- 当前版本不提供存档功能；如需保存/恢复，请使用 lansi 的存档模组。
+---
 
-## 帮助我们让项目继续运转
+## 许可
 
-大家好，
-
-我们是 Mayday Airways 的模组加载器和房主管理工具背后的一个小团队。无论你是在运营一个装了大量模组的房间，还是只想让朋友们稳定地连在同一个服务器里，我们的目标一直很简单：好用、稳定、免费。
-
-眼下我们最大的难题不在代码，而在账单。服务器租金持续上涨，靠我们自己掏腰包已经越来越吃力。每个月我们都要为托管付费，正是这些托管支撑着加载器的服务、更新分发和房间管理功能正常运行。
-
-所以，这里需要你的帮助。如果我们的工具为你省下过时间、让联机更顺畅，或者只是让游戏更好玩了一点，欢迎考虑一次性或定期捐赠，金额不限。所有款项都直接用于服务器租金和基础设施，别无他用。我们不设付费墙、不锁功能——捐赠完全自愿，所有功能对所有人永久免费。
-
-即使你无法捐赠，把项目分享给朋友和社区，对我们的帮助也远超你的想象。
-
-感谢你成为这件事的一部分。没有你们，我们走不到今天。
-
-<p align="center">—— mutterdeyu &amp; ChEnLeo-7</p>
-
-<p align="center">
-  <a href="https://afdian.com/a/mutterdeyu?utm_source=copylink&amp;utm_medium=link">
-    <img src="https://img.shields.io/badge/%E6%8D%90%E8%B5%A0-%E7%88%B1%E5%8F%91%E7%94%B5-946CE6?style=for-the-badge" alt="捐赠" />
-  </a>
-</p>
-
-> 如果愿意支持，欢迎前往 [爱发电 · mutterdeyu](https://afdian.com/a/mutterdeyu?utm_source=copylink&utm_medium=link) 进行一次性或定期捐赠，金额不限。
-
-
-## 许可证
-
-本项目使用 MIT License，见 [LICENSE](LICENSE)。MelonLoader、Harmony、Steamworks.NET、Mirror、Unity 等第三方组件不随本项目分发；使用或分发前请遵守各自许可及游戏条款。
+本项目基于 [MIT License](LICENSE) 开源。
+与 Mayday Airways 官方及 Lyngo Games 无关，使用本模组造成的任何问题由使用者自行承担。

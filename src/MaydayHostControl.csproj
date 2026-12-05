@@ -1,37 +1,82 @@
 <Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    Mayday Airways 当前正式版（2026-12-01 起）= Unity Mono 运行时（Managed\*.dll，无 GameAssembly.dll）。
+    本工程改为 net472 + MelonLoader\net472（Mono 专用），不再引用任何 Il2Cpp* 互操作程序集。
+    离线可编译：显式引用游戏自带框架程序集并禁用 SDK 隐式框架引用（本机未安装 .NET Framework 目标包）。
+  -->
   <PropertyGroup>
-    <TargetFramework>net6.0</TargetFramework>
+    <TargetFramework>net472</TargetFramework>
     <AssemblyName>Mayday.HostControl</AssemblyName>
     <RootNamespace>MaydayHostControl</RootNamespace>
     <LangVersion>latest</LangVersion>
     <Nullable>disable</Nullable>
     <CopyLocalLockFileAssemblies>false</CopyLocalLockFileAssemblies>
     <DebugType>none</DebugType>
-    <GameDir Condition="'$(GameDir)' == ''"></GameDir>
-    <MelonNet>$(GameDir)\MelonLoader\net6</MelonNet>
-    <Interop>$(GameDir)\MelonLoader\Il2CppAssemblies</Interop>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <DisableImplicitFrameworkReferences>true</DisableImplicitFrameworkReferences>
+    <!-- 必须同时禁用 csc 自带的 mscorlib 引用，否则会与游戏自带 mscorlib 冲突（CS1069 类型转发） -->
+    <NoStdLib>true</NoStdLib>
+    <AutoGenerateBindingRedirects>false</AutoGenerateBindingRedirects>
+    <ProduceReferenceAssembly>false</ProduceReferenceAssembly>
+
+    <GameDir Condition="'$(GameDir)' == ''">F:\S\Steam\steamapps\common\Mayday Airways</GameDir>
+    <Managed>$(GameDir)\MaydayAirways_Data\Managed</Managed>
+    <LoaderDir Condition="'$(LoaderDir)' == ''">F:\AI-Studio\Mayday Airways\_downloads\manager-1.2.6-stage\MelonLoader\net472</LoaderDir>
   </PropertyGroup>
+
   <ItemGroup>
     <EmbeddedResource Include="Locales\*.json" LogicalName="MaydayHostControl.Locales.%(Filename)%(Extension)" />
-    <Reference Include="MelonLoader"><HintPath>$(MelonNet)\MelonLoader.dll</HintPath><Private>false</Private></Reference>
-    <Reference Include="0Harmony"><HintPath>$(MelonNet)\0Harmony.dll</HintPath><Private>false</Private></Reference>
-    <Reference Include="Il2CppInterop.Runtime"><HintPath>$(MelonNet)\Il2CppInterop.Runtime.dll</HintPath><Private>false</Private></Reference>
-    <Reference Include="Il2Cppmscorlib"><HintPath>$(Interop)\Il2Cppmscorlib.dll</HintPath><Private>false</Private></Reference>
-    <Reference Include="Il2CppSystem"><HintPath>$(Interop)\Il2CppSystem.dll</HintPath><Private>false</Private></Reference>
-    <Reference Include="Assembly-CSharp"><HintPath>$(Interop)\Assembly-CSharp.dll</HintPath><Private>false</Private></Reference>
-    <Reference Include="Mirror"><HintPath>$(Interop)\Il2CppMirror.dll</HintPath><Private>false</Private></Reference>
-    <Reference Include="FizzySteamworks"><HintPath>$(Interop)\Il2CppFizzySteamworks.dll</HintPath><Private>false</Private></Reference>
-    <Reference Include="Steamworks"><HintPath>$(Interop)\Il2Cppcom.rlabrecque.steamworks.net.dll</HintPath><Private>false</Private></Reference>
-    <Reference Include="UnityEngine"><HintPath>$(Interop)\UnityEngine.dll</HintPath><Private>false</Private></Reference>
-    <Reference Include="Unity.InputSystem"><HintPath>$(Interop)\Unity.InputSystem.dll</HintPath><Private>false</Private></Reference>
-    <Reference Include="UnityEngine.AudioModule"><HintPath>$(Interop)\UnityEngine.AudioModule.dll</HintPath><Private>false</Private></Reference>
-    <Reference Include="UnityEngine.PhysicsModule"><HintPath>$(Interop)\UnityEngine.PhysicsModule.dll</HintPath><Private>false</Private></Reference>
-    <Reference Include="UnityEngine.CoreModule"><HintPath>$(Interop)\UnityEngine.CoreModule.dll</HintPath><Private>false</Private></Reference>
-    <Reference Include="UnityEngine.InputLegacyModule"><HintPath>$(Interop)\UnityEngine.InputLegacyModule.dll</HintPath><Private>false</Private></Reference>
-    <Reference Include="UnityEngine.IMGUIModule"><HintPath>$(Interop)\UnityEngine.IMGUIModule.dll</HintPath><Private>false</Private></Reference>
-    <Reference Include="UnityEngine.UIModule"><HintPath>$(Interop)\UnityEngine.UIModule.dll</HintPath><Private>false</Private></Reference>
-    <Reference Include="UnityEngine.TextRenderingModule"><HintPath>$(Interop)\UnityEngine.TextRenderingModule.dll</HintPath><Private>false</Private></Reference>
-    <Reference Include="UnityEngine.UI"><HintPath>$(Interop)\UnityEngine.UI.dll</HintPath><Private>false</Private></Reference>
-    <Reference Include="Unity.TextMeshPro"><HintPath>$(Interop)\Unity.TextMeshPro.dll</HintPath><Private>false</Private></Reference>
+  </ItemGroup>
+
+  <!-- 游戏框架程序集（Unity Mono 的 .NET 4.x profile） -->
+  <ItemGroup>
+    <Reference Include="mscorlib"><HintPath>$(Managed)\mscorlib.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="System"><HintPath>$(Managed)\System.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="System.Core"><HintPath>$(Managed)\System.Core.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="System.Xml"><HintPath>$(Managed)\System.Xml.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="System.Configuration"><HintPath>$(Managed)\System.Configuration.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="System.Numerics"><HintPath>$(Managed)\System.Numerics.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="System.Globalization"><HintPath>$(Managed)\System.Globalization.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Mono.Security"><HintPath>$(Managed)\Mono.Security.dll</HintPath><Private>false</Private></Reference>
+  </ItemGroup>
+
+  <!-- 加载器（Mono 版） -->
+  <ItemGroup>
+    <Reference Include="MelonLoader"><HintPath>$(LoaderDir)\MelonLoader.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="0Harmony"><HintPath>$(LoaderDir)\0Harmony.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Newtonsoft.Json"><HintPath>$(LoaderDir)\Newtonsoft.Json.dll</HintPath><Private>false</Private></Reference>
+  </ItemGroup>
+
+  <!-- 游戏本体与第三方运行时（Mono 版同名程序集，无 Il2Cpp 前缀） -->
+  <ItemGroup>
+    <Reference Include="Assembly-CSharp"><HintPath>$(Managed)\Assembly-CSharp.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Assembly-CSharp-firstpass"><HintPath>$(Managed)\Assembly-CSharp-firstpass.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Mirror"><HintPath>$(Managed)\Mirror.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Mirror.Components"><HintPath>$(Managed)\Mirror.Components.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Mirror.Transports"><HintPath>$(Managed)\Mirror.Transports.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Mirror.Authenticators"><HintPath>$(Managed)\Mirror.Authenticators.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="FizzySteamworks"><HintPath>$(Managed)\FizzySteamworks.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="com.rlabrecque.steamworks.net"><HintPath>$(Managed)\com.rlabrecque.steamworks.net.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="DissonanceVoip"><HintPath>$(Managed)\DissonanceVoip.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="kcp2k"><HintPath>$(Managed)\kcp2k.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Telepathy"><HintPath>$(Managed)\Telepathy.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="SimpleWebTransport"><HintPath>$(Managed)\SimpleWebTransport.dll</HintPath><Private>false</Private></Reference>
+  </ItemGroup>
+
+  <!-- Unity 模块 -->
+  <ItemGroup>
+    <Reference Include="UnityEngine"><HintPath>$(Managed)\UnityEngine.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="UnityEngine.CoreModule"><HintPath>$(Managed)\UnityEngine.CoreModule.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="UnityEngine.UI"><HintPath>$(Managed)\UnityEngine.UI.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="UnityEngine.UIModule"><HintPath>$(Managed)\UnityEngine.UIModule.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="UnityEngine.IMGUIModule"><HintPath>$(Managed)\UnityEngine.IMGUIModule.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="UnityEngine.InputLegacyModule"><HintPath>$(Managed)\UnityEngine.InputLegacyModule.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="UnityEngine.PhysicsModule"><HintPath>$(Managed)\UnityEngine.PhysicsModule.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="UnityEngine.AudioModule"><HintPath>$(Managed)\UnityEngine.AudioModule.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="UnityEngine.TextRenderingModule"><HintPath>$(Managed)\UnityEngine.TextRenderingModule.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="UnityEngine.ImageConversionModule"><HintPath>$(Managed)\UnityEngine.ImageConversionModule.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="UnityEngine.UnityWebRequestModule"><HintPath>$(Managed)\UnityEngine.UnityWebRequestModule.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Unity.TextMeshPro"><HintPath>$(Managed)\Unity.TextMeshPro.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Unity.InputSystem"><HintPath>$(Managed)\Unity.InputSystem.dll</HintPath><Private>false</Private></Reference>
   </ItemGroup>
 </Project>

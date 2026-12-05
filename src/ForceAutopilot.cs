@@ -1,8 +1,8 @@
 using BepInEx.Configuration;
 using HarmonyLib;
-using Il2CppMayday;
-using Il2CppMayday.Flight;
-using Il2CppMirror;
+using Mayday;
+using Mayday.Flight;
+using Mirror;
 using System;
 using UnityEngine;
 
@@ -58,7 +58,7 @@ namespace MaydayHostControl
             var down = (NativeInput.GetAsyncKeyState(ForceAutopilotVirtualKey) & 0x8000) != 0;
             var pressed = down && !ForceAutopilotKeyDown;
             ForceAutopilotKeyDown = down;
-            if (!pressed || GuiShortcutCapture || GuiVisible || BroadcastChatOpen || GuiClosing) return;
+            if (!pressed || GuiShortcutCapture || GuiVisible || GuiClosing) return;
             if (ForceAutopilot == null) return;
             // Force AP is server-authoritative. Do not let a room member toggle a
             // setting that can never do anything on their client.
@@ -74,7 +74,7 @@ namespace MaydayHostControl
             try
             {
                 Notify.Local(Loc.T(ForceAutopilot.Value ? "WC.ForceAutopilotOn" : "WC.ForceAutopilotOff"), NotifyKind.Info,
-                    new Il2CppInterop.Runtime.InteropTypes.Arrays.Il2CppReferenceArray<Il2CppSystem.Object>(0));
+                    new object[0]);
             }
             catch { }
             LogEvent("force-autopilot-toggle", "on=" + ForceAutopilot.Value);
@@ -93,7 +93,7 @@ namespace MaydayHostControl
 
             var flight = PlaneFlight.Instance;
             if (flight == null) return;
-            if (flight.crashed) return;
+            if (flight.IsCrashed) return;
 
             if (flight.OnGroundNow)
             {
@@ -105,7 +105,7 @@ namespace MaydayHostControl
                     try
                     {
                         Notify.Local(Loc.T("WC.ForceAutopilotGround"), NotifyKind.Info,
-                            new Il2CppInterop.Runtime.InteropTypes.Arrays.Il2CppReferenceArray<Il2CppSystem.Object>(0));
+                            new object[0]);
                     }
                     catch { }
                     LogEvent("force-autopilot", "ground=true");
@@ -139,14 +139,14 @@ namespace MaydayHostControl
             }
         }
 
-        [HarmonyPatch(typeof(Il2CppMayday.Flight.PlaneFlight), "EngageAp")]
+        [HarmonyPatch(typeof(Mayday.Flight.PlaneFlight), "EngageAp")]
         internal static class ForceApEngageScopePatch
         {
             [HarmonyPrefix]
-            private static void Prefix(Il2CppMayday.Flight.PlaneFlight __instance)
+            private static void Prefix(Mayday.Flight.PlaneFlight __instance)
             {
                 ForceApEngageContext = false;
-                if (!ForceApActive || __instance == null || __instance.crashed || __instance.OnGroundNow) return;
+                if (!ForceApActive || __instance == null || __instance.IsCrashed || __instance.OnGroundNow) return;
                 ForceApEngageContext = true;
             }
 
@@ -157,21 +157,21 @@ namespace MaydayHostControl
             }
         }
 
-        [HarmonyPatch(typeof(Il2CppMayday.Flight.PlaneFlight), "FindPilot")]
+        [HarmonyPatch(typeof(Mayday.Flight.PlaneFlight), "FindPilot")]
         internal static class ForceApFindPilotPatch
         {
             [HarmonyPrefix]
-            private static bool Prefix(ref Il2CppMayday.PlayerNet __result)
+            private static bool Prefix(ref Mayday.PlayerNet __result)
             {
                 if (!ForceApEngageContext) return true;
-                var local = Il2CppMayday.PlayerNet.Local;
+                var local = Mayday.PlayerNet.Local;
                 if (local == null) return true;
                 __result = local;
                 return false;
             }
         }
 
-        [HarmonyPatch(typeof(Il2CppMayday.CockpitIntrusion), "get_Seated")]
+        [HarmonyPatch(typeof(Mayday.CockpitIntrusion), "get_Seated")]
         internal static class ForceApSeatedPatch
         {
             [HarmonyPrefix]
@@ -183,20 +183,20 @@ namespace MaydayHostControl
             }
         }
 
-        [HarmonyPatch(typeof(Il2CppMayday.PowerBus), "IsPowered")]
+        [HarmonyPatch(typeof(Mayday.PowerBus), "IsPowered")]
         internal static class ForceApPowerPatch
         {
             [HarmonyPrefix]
-            private static bool Prefix(Il2CppMayday.PowerBusId bus, ref bool __result)
+            private static bool Prefix(Mayday.PowerBusId bus, ref bool __result)
             {
                 if (!ForceApPowerBypass) return true;
-                if (bus != Il2CppMayday.PowerBusId.Autopilot && bus != Il2CppMayday.PowerBusId.Avionics) return true;
+                if (bus != Mayday.PowerBusId.Autopilot && bus != Mayday.PowerBusId.Avionics) return true;
                 __result = true;
                 return false;
             }
         }
 
-        [HarmonyPatch(typeof(Il2CppMayday.Flight.PlaneFlight), "get_ApEngageBlocker")]
+        [HarmonyPatch(typeof(Mayday.Flight.PlaneFlight), "get_ApEngageBlocker")]
         internal static class ForceApBlockerPatch
         {
             [HarmonyPrefix]
@@ -208,7 +208,7 @@ namespace MaydayHostControl
             }
         }
 
-        [HarmonyPatch(typeof(Il2CppMayday.Flight.PlaneFlight), "ApPilotOverride")]
+        [HarmonyPatch(typeof(Mayday.Flight.PlaneFlight), "ApPilotOverride")]
         internal static class ForceApPilotOverridePatch
         {
             [HarmonyPostfix]
@@ -225,7 +225,7 @@ namespace MaydayHostControl
                 try
                 {
                     Notify.Local(Loc.T("WC.ForceAutopilotOff"), NotifyKind.Info,
-                        new Il2CppInterop.Runtime.InteropTypes.Arrays.Il2CppReferenceArray<Il2CppSystem.Object>(0));
+                        new object[0]);
                 }
                 catch { }
                 LogEvent("force-autopilot", "pilot_override=true");

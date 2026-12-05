@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
-using System.Text.Json;
+using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 using UnityEngine;
 
 namespace MaydayHostControl
@@ -38,24 +39,27 @@ namespace MaydayHostControl
                     if (asset == null) continue;
                     try
                     {
-                        using var document = JsonDocument.Parse(asset.text);
-                        var root = document.RootElement;
-                        if (root.ValueKind != JsonValueKind.Object) continue;
+                        // 官方 Mono profile 没有 DLR（IDynamicMetaObjectProvider 被裁剪），
+                        // 不能用 JObject/JToken，改用纯 BCL 泛型反序列化。
+                        var root = JsonConvert.DeserializeObject<Dictionary<string, object>>(asset.text);
+                        if (root == null) continue;
                         if (folder == null)
                         {
                             // Base files store English and Turkish in rows. Ignore any nested overlays.
-                            if (!root.TryGetProperty("entries", out var rows) || rows.ValueKind != JsonValueKind.Array) continue;
-                            foreach (var row in rows.EnumerateArray())
-                                if (row.ValueKind == JsonValueKind.Object && row.TryGetProperty("k", out var key) &&
-                                    key.ValueKind == JsonValueKind.String && row.TryGetProperty(language, out var value))
-                                    Add(result, key.GetString(), value);
+                            if (!root.TryGetValue("entries", out var rowsRaw) || !(rowsRaw is List<object> rows)) continue;
+                            foreach (var rowRaw in rows)
+                            {
+                                if (!(rowRaw is Dictionary<string, object> row)) continue;
+                                if (!row.TryGetValue("k", out var keyRaw) || !row.TryGetValue(language, out var valueRaw)) continue;
+                                Add(result, keyRaw as string, valueRaw);
+                            }
                         }
                         else
                         {
-                            foreach (var property in root.EnumerateObject()) Add(result, property.Name, property.Value);
+                            foreach (var pair in root) Add(result, pair.Key, pair.Value);
                         }
                     }
-                    catch (JsonException e)
+                    catch (JsonReaderException e)
                     {
                         Plugin.Log?.LogWarning("Invalid item translation resource " + path + "/" + asset.name + ": " + e.Message);
                     }
@@ -70,10 +74,10 @@ namespace MaydayHostControl
             return result;
         }
 
-        private static void Add(Dictionary<string, string> table, string key, JsonElement value)
+        private static void Add(Dictionary<string, string> table, string key, object value)
         {
-            if (key == null || !key.StartsWith("item.", StringComparison.Ordinal) || value.ValueKind != JsonValueKind.String) return;
-            var name = value.GetString();
+            if (key == null || !key.StartsWith("item.", StringComparison.Ordinal)) return;
+            var name = value as string;
             if (!string.IsNullOrWhiteSpace(name)) table[key] = name;
         }
     }

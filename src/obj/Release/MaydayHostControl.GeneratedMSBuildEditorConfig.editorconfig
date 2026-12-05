@@ -1,0 +1,8 @@
+is_global = true
+build_property.RootNamespace = MaydayHostControl
+build_property.ProjectDir = F:\MayDayMods\房主管理\1.2.0\src\
+build_property.EnableComHosting = 
+build_property.EnableGeneratedComInterfaceComImportInterop = 
+build_property.CsWinRTUseWindowsUIXamlProjections = false
+build_property.EffectiveAnalysisLevelStyle = 
+build_property.EnableCodeStyleSeverity = 

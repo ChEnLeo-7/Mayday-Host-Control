@@ -1,11 +1,11 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using Il2CppMayday.UI;
-using Il2CppMayday;
-using Il2CppMirror;
-using Il2CppSteamworks;
-using Il2CppTMPro;
+using Mayday.UI;
+using Mayday;
+using Mirror;
+using Steamworks;
+using TMPro;
 using UnityEngine;
 using UnityEngine.UI;
 using UnityEngine.EventSystems;
@@ -15,51 +15,84 @@ namespace MaydayHostControl
     public sealed partial class Plugin
     {
         private static CanvasGroup MainPanelInteraction;
-        private static RectTransform BlacklistWindow;
-        private static RectTransform BlacklistContent;
-        private static bool BlacklistRefreshPending;
-        private static CanvasGroup BlacklistWindowVisibility;
         private static float NextPlayerCardRefresh;
         private static string PlayerCardSignature = string.Empty;
         private static string PlayerSearchText = string.Empty;
-        private static string BlacklistSearchText = string.Empty;
         private static TMP_InputField PlayerSearchInputField;
-        private static TMP_InputField BlacklistSearchInputField;
         private static bool PlayerSearchFocusPending;
         private static bool PlayerSearchDirty;
         private static float PlayerSearchDue;
         private sealed class AvatarBinding { public ulong Id; public RawImage Image; public TMP_Text Placeholder; public Texture2D RoundedTexture; }
         private static readonly List<AvatarBinding> PlayerAvatars = new();
-        private static readonly List<AvatarBinding> BlacklistAvatars = new();
+        private static readonly Dictionary<ulong, Texture2D> AvatarTextureCache = new();
         private static readonly Color FriendBlue = new Color(0.13f, 0.39f, 0.73f, 1f);
         private static readonly Color EliminateYellow = new Color(0.94f, 0.72f, 0.18f, 1f);
         private static readonly Color KickRed = new Color(0.74f, 0.19f, 0.19f, 1f);
-        private static readonly Color BanBlack = new Color(0.12f, 0.14f, 0.17f, 1f);
+        private static readonly Color ReportOrange = new Color(0.85f, 0.45f, 0.12f, 1f);
         private static Sprite AvatarMaskSprite;
 
 
         private static UIButton CardAction(Transform parent, string name, string label, Color background, Color foreground, Action action)
         {
-            var button = NativeButton(parent, name, label, ButtonStyle.Secondary, 92f, 44f, action);
+            var button = UIF.Button(parent, name, label, NativeAction(action), ButtonStyle.Secondary);
             SetPlayerActionColors(button, background, foreground);
+            // Let the layout group share the available width without shrinking the theme font.
+            UIF.LE(button.gameObject, 200f, UITheme.ButtonHeight, 1f, 0f, 0f, UITheme.ButtonHeight);
+            var text = button.GetComponentInChildren<TMP_Text>();
+            if (text != null)
+            {
+                text.enableWordWrapping = true;
+                text.overflowMode = TextOverflowModes.Truncate;
+            }
             return button;
         }
 
         private static void SetPlayerActionColors(UIButton button, Color background, Color foreground)
         {
-            button.bgNormal = background;
-            button.bgHover = Color.Lerp(background, UITheme.Ink, 0.07f);
-            button.bgPress = Color.Lerp(background, UITheme.Ink, 0.10f);
+            if (background == UITheme.Teal || background == UITheme.TealDk)
+            {
+                UIF.Recolor(button, ButtonStyle.Primary);
+                if (background == UITheme.Teal) return;
+            }
+            // Steam blue, respawn dark teal and elimination yellow retain semantic colors.
+            // Use the official color API, retaining the native disabled and focus treatment.
+            button.SetColors(background, Color.Lerp(background, UITheme.Ink, 0.07f),
+                Color.Lerp(background, UITheme.Ink, 0.10f), foreground, foreground);
             button.bgSelected = background;
-            button.bgDisabled = background;
-            button.hoverScale = Mathf.Max(button.hoverScale, 1.02f);
-            if (button.Ring != null) button.Ring.enabled = false;
-            var outline = button.GetComponent<Outline>();
-            if (outline != null) outline.enabled = false;
-            button.fgNormal = foreground;
-            button.fgHover = foreground;
             button.fgSelected = foreground;
-            button.Snap();
+        }
+
+        // 按 SteamID 缓存圆角头像：重建页面时复用，玩家离开后释放，避免贴图泄漏。
+        private static Texture2D GetCachedAvatarTexture(ulong id, Texture source)
+        {
+            if (id == 0 || source == null) return null;
+            Texture2D cached;
+            if (AvatarTextureCache.TryGetValue(id, out cached))
+            {
+                if (cached != null) return cached;
+                AvatarTextureCache.Remove(id);
+            }
+            var made = MakeRoundedAvatarTexture(source);
+            if (made != null) AvatarTextureCache[id] = made;
+            return made;
+        }
+
+        private static void PruneAvatarTextureCache()
+        {
+            if (AvatarTextureCache.Count == 0) return;
+            var live = new HashSet<ulong>();
+            foreach (var player in Online.Values)
+                if (player != null && player.SteamId != 0) live.Add(player.SteamId);
+            var stale = new List<ulong>();
+            foreach (var pair in AvatarTextureCache)
+                if (!live.Contains(pair.Key)) stale.Add(pair.Key);
+            foreach (var id in stale)
+            {
+                Texture2D texture;
+                if (!AvatarTextureCache.TryGetValue(id, out texture)) continue;
+                AvatarTextureCache.Remove(id);
+                if (texture != null) UnityEngine.Object.Destroy(texture);
+            }
         }
 
         private static Texture2D MakeRoundedAvatarTexture(Texture source)
@@ -142,6 +175,12 @@ namespace MaydayHostControl
             return AvatarMaskSprite;
         }
 
+        // 该 Mono profile 裁剪了 StringInfo.GetNextTextElement：取首个字符（代理对安全）。
+        private static string FirstGrapheme(string value)
+        {
+            if (string.IsNullOrEmpty(value)) return "?";
+            return char.IsHighSurrogate(value[0]) && value.Length > 1 ? value.Substring(0, 2) : value.Substring(0, 1);
+        }
         private static void AddSteamAvatar(Transform parent, ulong id, string displayName, List<AvatarBinding> bindings, float size = 56f)
         {
             var root = UIF.Panel(parent, "SteamAvatar", UITheme.Paper, UITheme.RadiusSmall, false, false).Root;
@@ -156,7 +195,7 @@ namespace MaydayHostControl
             }
             var mask = root.gameObject.AddComponent<Mask>();
             mask.showMaskGraphic = false;
-            var initial = string.IsNullOrWhiteSpace(displayName) ? "?" : System.Globalization.StringInfo.GetNextTextElement(displayName);
+            var initial = string.IsNullOrWhiteSpace(displayName) ? "?" : FirstGrapheme(displayName);
             var placeholder = NativeFlowText(root, "Initial", initial, UITheme.SizeBody, UITheme.InkSoft, TextAlignmentOptions.Center, false).GetComponent<TMP_Text>();
             UIF.Stretch(placeholder.GetComponent<RectTransform>());
             placeholder.raycastTarget = false;
@@ -168,10 +207,10 @@ namespace MaydayHostControl
             bindings.Add(new AvatarBinding { Id = id, Image = image, Placeholder = placeholder });
         }
 
-        private static RectTransform PersonCard(Transform parent, string name, out RectTransform texts, out RectTransform actions, bool blacklist = false)
+        private static RectTransform PersonCard(Transform parent, string name, out RectTransform texts, out RectTransform actions, bool compactCard = false)
         {
             var card = UIF.Panel(parent, name, UITheme.PaperDk, UITheme.RadiusSmall, false, false).Root;
-            var cardHeight = blacklist ? 76f : 68f;
+            var cardHeight = Mathf.Max(compactCard ? 76f : 68f, UITheme.ButtonHeight + 8f);
             UIF.LE(card.gameObject, -1f, cardHeight, 1f, 0f, 0f, cardHeight);
             UIF.HLayout(card.gameObject, 8f, UIF.Pad(8, 8, 4, 4), TextAnchor.MiddleLeft, true, true, false, false);
             texts = null;
@@ -179,14 +218,15 @@ namespace MaydayHostControl
             return card;
         }
 
-        private static void PersonColumns(RectTransform card, out RectTransform texts, out RectTransform actions, bool blacklist = false)
+        private static void PersonColumns(RectTransform card, out RectTransform texts, out RectTransform actions, bool compactCard = false)
         {
             texts = UIF.Rect("Texts", card);
-            UIF.LE(texts.gameObject, 0f, -1f, 1f, 0f, blacklist ? 180f : 140f, 0f);
+            // 名字列加宽到 190，配合单行省略号，避免长名字折行把卡片撑高。
+            UIF.LE(texts.gameObject, 190f, -1f, 1f, 0f, 190f, 0f);
             UIF.VLayout(texts.gameObject, 3f, UIF.Pad(0), TextAnchor.MiddleLeft, true, true, true, false);
             actions = UIF.Rect("Actions", card);
-            UIF.LE(actions.gameObject, 0f, -1f, 0f, 0f, 0f, 0f);
-            UIF.HLayout(actions.gameObject, blacklist ? 8f : 6f, UIF.Pad(0), TextAnchor.MiddleRight, true, true, false, false);
+            UIF.LE(actions.gameObject, -1f, -1f, 4f, 0f, 0f, 0f);
+            UIF.HLayout(actions.gameObject, compactCard ? 8f : 6f, UIF.Pad(0), TextAnchor.MiddleRight, true, true, false, false);
         }
 
         private static bool IsSteamFriend(ulong steamId)
@@ -206,6 +246,10 @@ namespace MaydayHostControl
         {
             var text = NativeFlowText(parent, name, value, size, color, TextAlignmentOptions.Left, true).GetComponent<TMP_Text>();
             text.richText = false;
+            // 玩家卡片里的文字一律单行显示，过长用省略号截断：
+            // 之前不限制宽度会让名字/状态折成两行，把整张卡撑高。
+            text.enableWordWrapping = false;
+            text.overflowMode = TextOverflowModes.Ellipsis;
             UIF.LE(text.gameObject, -1f, size + 8f, 1f, 0f, 1f, 0f);
         }
 
@@ -221,7 +265,8 @@ namespace MaydayHostControl
         private static void BuildPlayerSearchRow()
         {
             var row = UIF.Rect("PlayerSearchRow", GuiContent);
-            UIF.LE(row.gameObject, -1f, 56f, 1f, 0f, -1f, 56f);
+            UIF.LE(row.gameObject, -1f, UITheme.ButtonHeight, 1f, 0f, 0f, UITheme.ButtonHeight);
+            UIF.HLayout(row.gameObject, 16f, UIF.Pad(0), TextAnchor.MiddleLeft, true, true, false, false);
             PlayerSearchInputField = UIF.Input(row, "PlayerSearchInput", PlayerSearchText,
                 Loc.T("Search by name or ID"), 64,
                 NativeStringAction(value =>
@@ -229,35 +274,59 @@ namespace MaydayHostControl
                     PlayerSearchText = value ?? string.Empty;
                     PlayerSearchDirty = true;
                     PlayerSearchDue = Time.unscaledTime + 0.45f;
-                }), 680f, 44f);
-            UIF.At(PlayerSearchInputField.GetComponent<RectTransform>(), UIF.TopLeft, new Vector2(0f, -6f), new Vector2(680f, 44f));
-            PlayerSearchInputField.pointSize = UITheme.SizeSmall;
-            if (PlayerSearchInputField.textComponent != null) PlayerSearchInputField.textComponent.fontSize = UITheme.SizeSmall;
-            var placeholder = PlayerSearchInputField.placeholder as TMP_Text;
-            if (placeholder != null) placeholder.fontSize = UITheme.SizeSmall;
-            var tpAllButton = NativeButton(row, "TpAllToHost", Loc.T("TP all players to host"), ButtonStyle.Secondary, 700f, 6f, 380f, 44f,
-                () => RunPanelAction(TpAllToHost));
-            var tpAllRect = tpAllButton.GetComponent<RectTransform>();
-            tpAllRect.sizeDelta = new Vector2(380f, 44f);
-            UIF.At(tpAllRect, UIF.TopLeft, new Vector2(700f, -6f), new Vector2(380f, 44f));
-            UIF.LE(tpAllButton.gameObject, 380f, 44f, 0f, 0f, 380f, 44f);
+                }));
+            UIF.LE(PlayerSearchInputField.gameObject, 500f, 50f, 2f, 0f, 0f, 50f);
+            var tpAllButton = UIF.Button(row, "TpAllToHost", Loc.T("TP all players to host"),
+                NativeAction(() => RunPanelAction(TpAllToHost)), ButtonStyle.Secondary);
+            UIF.LE(tpAllButton.gameObject, 300f, UITheme.ButtonHeight, 1f, 0f, 0f, UITheme.ButtonHeight);
+            var blacklistButton = UIF.Button(row, "BlacklistManager", Loc.T("Blacklist manager"),
+                NativeAction(OpenBlacklistWindow), ButtonStyle.Secondary);
+            UIF.LE(blacklistButton.gameObject, 260f, UITheme.ButtonHeight, 1f, 0f, 0f, UITheme.ButtonHeight);
         }
 
         private static void BuildPlayerCards()
         {
             PlayerAvatars.Clear();
+            PruneAvatarTextureCache();
             var listLayout = GuiContent.GetComponent<VerticalLayoutGroup>();
             if (listLayout != null) listLayout.spacing = 6f;
             PlayerCardSignature = CurrentPlayerSignature();
             BuildPlayerSearchRow();
             var playerQuery = (PlayerSearchText ?? string.Empty).Trim();
-            var visiblePlayers = Online.Where(pair =>
+            // 占位连接（profile 未到、SteamId 仍为 0）不进列表：TP/踢出/物品目标都依赖 SteamId。
+            var onlinePlayers = Online.Where(pair => pair.Value != null && pair.Value.SteamId != 0).ToArray();
+
+            // 房主自己也进列表（单独渲染一张卡片，操作按钮按"自己"裁剪）。
+            var hostSelf = LocalHostPlayer();
+            var hostSteamId = hostSelf != null ? hostSelf.NetworkSteamId : LocalHostSteamIdSafe();
+            var hostName = hostSelf != null && !string.IsNullOrWhiteSpace(hostSelf.DisplayName)
+                ? hostSelf.DisplayName
+                : Loc.T("Host (you)");
+
+            var matchesQuery = new Func<ulong, string, bool>((sid, name) =>
                 playerQuery.Length == 0 ||
-                (pair.Value.Name ?? string.Empty).IndexOf(playerQuery, StringComparison.OrdinalIgnoreCase) >= 0 ||
-                pair.Value.SteamId.ToString().IndexOf(playerQuery, StringComparison.OrdinalIgnoreCase) >= 0)
+                (name ?? string.Empty).IndexOf(playerQuery, StringComparison.OrdinalIgnoreCase) >= 0 ||
+                sid.ToString().IndexOf(playerQuery, StringComparison.OrdinalIgnoreCase) >= 0);
+
+            var showHost = hostSteamId != 0 && matchesQuery(hostSteamId, hostName);
+            var visiblePlayers = onlinePlayers.Where(pair => matchesQuery(pair.Value.SteamId, pair.Value.Name))
                 .OrderBy(pair => pair.Key.connectionId).ToArray();
-            NativeSettingsSection(GuiContent, Loc.T("Online remote players ({0})", visiblePlayers.Length));
-            if (Online.Count == 0)
+
+            var totalVisible = visiblePlayers.Length + (showHost ? 1 : 0);
+            NativeSettingsSection(GuiContent, Loc.T("Online remote players ({0})", totalVisible));
+
+            if (showHost)
+            {
+                var hostCard = PersonCard(GuiContent, "PlayerCard.host." + hostSteamId, out _, out _);
+                AddSteamAvatar(hostCard, hostSteamId, hostName, PlayerAvatars, 48f);
+                PersonColumns(hostCard, out var hostTexts, out _);
+                PersonText(hostTexts, "Name", hostName + "  " + Loc.T("(Host)"), UITheme.SizeBody, UITheme.Ink);
+                var hostDead = hostSelf != null && IsPlayerEliminated(hostSelf);
+                PersonText(hostTexts, "State", hostSelf == null ? Loc.T("Player is not initialized")
+                    : Loc.T(hostDead ? "Eliminated" : "Alive"), UITheme.SizeSmall, UITheme.InkSoft);
+            }
+
+            if (onlinePlayers.Length == 0 && !showHost)
             {
                 var emptyState = UIF.Rect("Players.EmptyState", GuiContent);
                 UIF.LE(emptyState.gameObject, -1f, 440f, 1f, 0f, 1f, 440f);
@@ -268,7 +337,7 @@ namespace MaydayHostControl
                 UIF.LE(empty.gameObject, -1f, 42f, 1f, 0f, 1f, 42f);
                 return;
             }
-            if (visiblePlayers.Length == 0)
+            if (visiblePlayers.Length == 0 && !showHost)
             {
                 PersonText(GuiContent, "Players.NoMatch", Loc.T("WC.NoSearchResults"), UITheme.SizeBody, UITheme.InkSoft);
                 return;
@@ -282,8 +351,8 @@ namespace MaydayHostControl
                 var card = PersonCard(GuiContent, "PlayerCard." + id, out _, out _);
                 AddSteamAvatar(card, id, displayName, PlayerAvatars, 48f);
                 PersonColumns(card, out var texts, out var actions);
-                PersonText(texts, "Name", displayName, UITheme.SizeBody * 0.9f, UITheme.Ink);
-                PersonText(texts, "State", player == null ? Loc.T("Player is not initialized") : Loc.T(dead ? "Eliminated" : "Alive"), UITheme.SizeSmall * 0.9f, UITheme.InkSoft);
+                PersonText(texts, "Name", displayName, UITheme.SizeBody, UITheme.Ink);
+                PersonText(texts, "State", player == null ? Loc.T("Player is not initialized") : Loc.T(dead ? "Eliminated" : "Alive"), UITheme.SizeSmall, UITheme.InkSoft);
                 var hostTarget = IsLocalHostSteamId(id);
                 if (dead && !hostTarget)
                     CardAction(actions, "Respawn", Loc.T("Respawn"), UITheme.TealDk, Color.white, () => RunPanelAction(() => RespawnManagedPlayer(id)));
@@ -294,126 +363,35 @@ namespace MaydayHostControl
                     CardAction(actions, "AddFriend", Loc.T("Add friend"), FriendBlue, Color.white, () => RunPanelAction(() => AddSteamFriend(id)));
                 var eliminate = CardAction(actions, "Eliminate", Loc.T("Eliminate"), EliminateYellow, UITheme.Ink, () => RunPanelAction(() => EliminateManagedPlayer(id)));
                 eliminate.SetInteractable(player != null && !dead && !hostTarget);
-                var kick = CardAction(actions, "Kick", Loc.T("Kick"), KickRed, Color.white, () => RunPanelAction(() => Execute("kick " + id)));
-                kick.SetInteractable(!hostTarget);
-                var ban = CardAction(actions, "Ban", Loc.T("Ban"), BanBlack, Color.white, () => RunPanelAction(() => Execute("ban " + id)));
-                ban.SetInteractable(!hostTarget);
-            }
-        }
-
-        private static void OpenBlacklistWindow()
-        {
-            if (!GuiVisible || GuiRoot == null || BlacklistWindow != null) return;
-            if (EventSystem.current != null) EventSystem.current.SetSelectedGameObject(null);
-            if (GuiContent != null) SmoothListScroll.Cancel(GuiContent.GetComponentInParent<ScrollRect>());
-            if (MainPanelInteraction != null) { MainPanelInteraction.interactable = false; MainPanelInteraction.blocksRaycasts = false; }
-            BlacklistWindow = UIF.Rect("BlacklistWindow", GuiRoot);
-            UIF.Stretch(BlacklistWindow);
-            BlacklistWindowVisibility = BlacklistWindow.gameObject.AddComponent<CanvasGroup>();
-            BlacklistWindowVisibility.alpha = 0f;
-            BlacklistWindowVisibility.interactable = false;
-            BlacklistWindowVisibility.blocksRaycasts = false;
-            UIF.Dimmer(BlacklistWindow, 0.55f);
-            var card = UIF.Panel(BlacklistWindow, "Card", UITheme.Paper, UITheme.RadiusLarge, true, true).Root;
-            UIF.At(card, UIF.Center, Vector2.zero, new Vector2(1120f, 760f));
-            NativeText(card, "Title", Loc.T("Blacklist"), UITheme.SizeHeader, UITheme.Navy, TextAlignmentOptions.Left, 28f, 20f, 1064f, 48f, false);
-            BlacklistSearchInputField = UIF.Input(card, "BlacklistSearchInput", BlacklistSearchText,
-                Loc.T("Search by name or ID"), 64,
-                NativeStringAction(value =>
+                if (!hostTarget)
                 {
-                    BlacklistSearchText = value ?? string.Empty;
-                    BuildBlacklistCards();
-                    if (BlacklistSearchInputField != null)
-                    {
-                        BlacklistSearchInputField.ActivateInputField();
-                        BlacklistSearchInputField.caretPosition = (BlacklistSearchInputField.text ?? string.Empty).Length;
-                    }
-                }), 1000f, 44f);
-            UIF.At(BlacklistSearchInputField.GetComponent<RectTransform>(), UIF.TopLeft, new Vector2(28f, -80f), new Vector2(1064f, 44f));
-            BlacklistSearchInputField.pointSize = UITheme.SizeSmall;
-            if (BlacklistSearchInputField.textComponent != null) BlacklistSearchInputField.textComponent.fontSize = UITheme.SizeSmall;
-            var blacklistPlaceholder = BlacklistSearchInputField.placeholder as TMP_Text;
-            if (blacklistPlaceholder != null) blacklistPlaceholder.fontSize = UITheme.SizeSmall;
-            var scroll = UIF.Scroll(card, "BlacklistScroll", out BlacklistContent, pad: UIF.Pad(0, 0, 8, 12));
-            UIF.At(scroll.GetComponent<RectTransform>(), UIF.TopLeft, new Vector2(28f, -136f), new Vector2(1064f, 512f));
-            var contentLayout = BlacklistContent.GetComponent<VerticalLayoutGroup>();
-            if (contentLayout != null) contentLayout.spacing = 6f;
-            scroll.horizontal = false;
-            scroll.vertical = true;
-            scroll.movementType = ScrollRect.MovementType.Clamped;
-            SmoothListScroll.Register(scroll);
-            NativeButton(card, "CloseBlacklist", Loc.T("Close panel"), ButtonStyle.Primary, 832f, 680f, 260f, 52f, CloseBlacklistWindow);
-            BuildBlacklistCards();
-            BlacklistWindow.SetAsLastSibling();
-            Canvas.ForceUpdateCanvases();
-            LayoutRebuilder.ForceRebuildLayoutImmediate(BlacklistWindow);
-            LayoutRebuilder.ForceRebuildLayoutImmediate(BlacklistContent);
-            FitPersonCards(BlacklistContent);
-            Canvas.ForceUpdateCanvases();
-            LayoutRebuilder.ForceRebuildLayoutImmediate(BlacklistWindow);
-            BlacklistWindowVisibility.alpha = 1f;
-            BlacklistWindowVisibility.interactable = true;
-            BlacklistWindowVisibility.blocksRaycasts = true;
+                    // 独立举报按钮：只提交举报，不踢人、不写黑名单。
+                    // 原「举报并拉黑」按钮已移除，黑名单统一在「黑名单管理」里维护。
+                    var reportOnly = CardAction(actions, "ReportOnly", Loc.T("Report"), ReportOrange, Color.white,
+                        () => OpenReportOnlyWindow(id, displayName));
+                    reportOnly.SetInteractable(true);
+                }
+            }
         }
 
-        private static void CloseBlacklistWindow()
-        {
-            if (BlacklistWindow == null) return;
-            if (EventSystem.current != null) EventSystem.current.SetSelectedGameObject(null);
-            BlacklistWindow.gameObject.SetActive(false);
-            UnityEngine.Object.Destroy(BlacklistWindow.gameObject);
-            BlacklistWindow = null;
-            BlacklistContent = null;
-            BlacklistSearchInputField = null;
-            BlacklistWindowVisibility = null;
-            if (MainPanelInteraction != null) { MainPanelInteraction.interactable = true; MainPanelInteraction.blocksRaycasts = true; }
-            BlacklistAvatars.Clear();
-            BlacklistRefreshPending = false;
-            if (BlacklistFooterButton != null) UIScreen.Select(BlacklistFooterButton.gameObject);
-        }
 
-        private static void BuildBlacklistCards()
+
+
+        // 房主（本机）的 SteamId：优先从连接身份取，取不到退回 Steam 客户端。
+        private static ulong LocalHostSteamIdSafe()
         {
-            if (BlacklistContent == null) return;
-            BlacklistRefreshPending = false;
-            BlacklistAvatars.Clear();
-            for (var i = BlacklistContent.childCount - 1; i >= 0; i--)
+            try
             {
-                var child = BlacklistContent.GetChild(i).gameObject;
-                child.SetActive(false);
-                UnityEngine.Object.Destroy(child);
+                var player = LocalHostPlayer();
+                if (player != null && player.NetworkSteamId != 0) return player.NetworkSteamId;
             }
-            var query = (BlacklistSearchText ?? string.Empty).Trim();
-            var visible = Blacklist.Where(id =>
+            catch { }
+            try
             {
-                if (query.Length == 0) return true;
-                if (id.ToString().IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0) return true;
-                BanRecords.TryGetValue(id, out var record);
-                return (record?.PlayerName ?? string.Empty).IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0;
-            }).OrderBy(x => x).ToArray();
-            NativeSettingsSection(BlacklistContent, Loc.T("Blacklist ({0})", visible.Length));
-            if (visible.Length == 0)
-            {
-                PersonText(BlacklistContent, "Empty", Loc.T("WC.NoSearchResults"), UITheme.SizeBody, UITheme.InkSoft);
-                return;
+                var sid = Steamworks.SteamUser.GetSteamID();
+                return sid.IsValid() ? sid.m_SteamID : 0UL;
             }
-            foreach (var id in visible)
-            {
-                BanRecords.TryGetValue(id, out var record);
-                var displayName = string.IsNullOrWhiteSpace(record?.PlayerName) ? Loc.T("Player name not recorded") : record.PlayerName;
-                var card = PersonCard(BlacklistContent, "BlacklistCard." + id, out _, out _, blacklist: true);
-                AddSteamAvatar(card, id, displayName, BlacklistAvatars, 64f);
-                PersonColumns(card, out var texts, out var actions, blacklist: true);
-                PersonText(texts, "Name", displayName, UITheme.SizeBody, UITheme.Ink);
-                var time = record?.BannedAtUtc?.ToLocalTime().ToString("yyyy-MM-dd HH:mm") ?? Loc.T("Not recorded (legacy list)");
-                PersonText(texts, "Details", Loc.T("SteamID: {0}", id) + " · " + Loc.T("Banned at: {0}", time), UITheme.SizeSmall * 0.85f, UITheme.InkSoft);
-                CardAction(actions, "SteamProfile", Loc.T("Steam profile"), FriendBlue, Color.white, () => RunPanelAction(() => OpenSteamProfile(id)));
-                CardAction(actions, "Unban", Loc.T("Remove from blacklist"), KickRed, Color.white, () =>
-                {
-                    RunPanelAction(() => Execute("unban " + id));
-                    BlacklistRefreshPending = true;
-                });
-            }
+            catch { return 0; }
         }
 
         private static void UpdatePlayerCardUi()
@@ -428,7 +406,7 @@ namespace MaydayHostControl
                 }
                 catch { }
             }
-            if (PlayerSearchDirty && Time.unscaledTime >= PlayerSearchDue && GuiTab == 1 && BlacklistWindow == null)
+            if (PlayerSearchDirty && Time.unscaledTime >= PlayerSearchDue && GuiTab == 1)
             {
                 PlayerSearchDirty = false;
                 PlayerSearchFocusPending = true;
@@ -440,27 +418,7 @@ namespace MaydayHostControl
             }
             if (Time.unscaledTime < NextPlayerCardRefresh) return;
             NextPlayerCardRefresh = Time.unscaledTime + 0.5f;
-            if (BlacklistRefreshPending && BlacklistWindow != null)
-            {
-                if (BlacklistWindowVisibility != null)
-                {
-                    BlacklistWindowVisibility.alpha = 0f;
-                    BlacklistWindowVisibility.interactable = false;
-                    BlacklistWindowVisibility.blocksRaycasts = false;
-                }
-                BuildBlacklistCards();
-                Canvas.ForceUpdateCanvases();
-                LayoutRebuilder.ForceRebuildLayoutImmediate(BlacklistContent);
-                FitPersonCards(BlacklistContent);
-                Canvas.ForceUpdateCanvases();
-                if (BlacklistWindowVisibility != null)
-                {
-                    BlacklistWindowVisibility.alpha = 1f;
-                    BlacklistWindowVisibility.interactable = true;
-                    BlacklistWindowVisibility.blocksRaycasts = true;
-                }
-            }
-            if (GuiTab == 1 && BlacklistWindow == null && CurrentPlayerSignature() != PlayerCardSignature)
+            if (GuiTab == 1 && CurrentPlayerSignature() != PlayerCardSignature)
             {
                 var scroll = GuiContent.GetComponentInParent<ScrollRect>();
                 var position = scroll != null ? scroll.verticalNormalizedPosition : 1f;
@@ -468,7 +426,7 @@ namespace MaydayHostControl
                 Canvas.ForceUpdateCanvases();
                 if (scroll != null) scroll.verticalNormalizedPosition = position;
             }
-            foreach (var binding in PlayerAvatars.Concat(BlacklistAvatars))
+            foreach (var binding in PlayerAvatars.ToArray())
             {
                 if (binding.Image == null || binding.Id == 0) continue;
                 try
@@ -481,7 +439,7 @@ namespace MaydayHostControl
                     }
                     var texture = SteamAvatars.Get(binding.Id);
                     if (texture == null) continue;
-                    binding.RoundedTexture = MakeRoundedAvatarTexture(texture);
+                    binding.RoundedTexture = GetCachedAvatarTexture(binding.Id, texture);
                     if (binding.RoundedTexture == null)
                     {
                         LogEvent("avatar-rounding-skipped", "steamId=" + binding.Id + " readable=" + (texture as Texture2D)?.isReadable);
@@ -495,7 +453,6 @@ namespace MaydayHostControl
                 catch { /* Steam may be unavailable; retain the placeholder. */ }
             }
             FitPersonCards(GuiContent);
-            if (BlacklistContent != null) FitPersonCards(BlacklistContent);
         }
 
         private static void FitPersonCards(RectTransform content)
@@ -504,77 +461,42 @@ namespace MaydayHostControl
             LayoutRebuilder.ForceRebuildLayoutImmediate(content);
             foreach (var group in content.GetComponentsInChildren<HorizontalLayoutGroup>())
             {
-                if (!group.name.StartsWith("PlayerCard.") && !group.name.StartsWith("BlacklistCard.")) continue;
+                if (!group.name.StartsWith("PlayerCard.")) continue;
                 var texts = group.transform.Find("Texts");
                 var actions = group.transform.Find("Actions");
                 var element = group.GetComponent<LayoutElement>();
                 if (texts == null || actions == null || element == null) continue;
-                var actionLayout = actions.GetComponent<HorizontalLayoutGroup>();
-                var naturalWidth = 0f;
-                var cardWidth = group.GetComponent<RectTransform>().rect.width;
-                var blacklist = group.name.StartsWith("BlacklistCard.");
-                var avatarSize = blacklist ? 64f : 48f;
-                var available = Mathf.Max(1f, cardWidth - group.padding.left - group.padding.right - avatarSize - (blacklist ? 400f : 140f) - group.spacing * 2f);
-                var labels = actions.GetComponentsInChildren<TMP_Text>();
-                var textWidthTotal = 0f;
-                const float horizontalPadding = 28f;
-                foreach (var label in labels)
-                {
-                    label.enableAutoSizing = false;
-                    label.enableWordWrapping = false;
-                    label.overflowMode = TextOverflowModes.Overflow;
-                    label.fontSize = UITheme.SizeSmall;
-                    textWidthTotal += label.GetPreferredValues(label.text, float.PositiveInfinity, float.PositiveInfinity).x;
-                }
-                var gaps = Mathf.Max(0, actions.childCount - 1) * actionLayout.spacing;
-                var textBudget = Mathf.Max(1f, available - gaps - actions.childCount * horizontalPadding);
-                var fontScale = textWidthTotal > textBudget ? Mathf.Max(0.8f, textBudget / textWidthTotal) : 1f;
-                // Prefer full labels over a fixed information-column reservation in long translations.
-                // The remaining name/details column can wrap; action labels must always stay on one line.
-                for (var i = 0; i < actions.childCount; i++)
-                {
-                    var buttonRect = actions.GetChild(i).GetComponent<RectTransform>();
-                    var label = buttonRect.GetComponentInChildren<TMP_Text>();
-                    var le = buttonRect.GetComponent<LayoutElement>();
-                    if (label == null || le == null) continue;
-                    label.fontSize = UITheme.SizeSmall * fontScale;
-                    label.enableWordWrapping = false;
-                    var preferred = label.GetPreferredValues(label.text, float.PositiveInfinity, float.PositiveInfinity);
-                    var width = Mathf.Ceil(preferred.x + horizontalPadding + 2f);
-                    var requiredHeight = Mathf.Max(38f, Mathf.Ceil(preferred.y + 12f));
-                    var labelRect = label.GetComponent<RectTransform>();
-                    UIF.Stretch(labelRect);
-                    labelRect.offsetMin = new Vector2(horizontalPadding * 0.5f, 4f);
-                    labelRect.offsetMax = new Vector2(-horizontalPadding * 0.5f, -4f);
-                    label.alignment = TextAlignmentOptions.Center;
-                    var button = buttonRect.GetComponent<UIButton>();
-                    if (button != null) { button.hoverScale = 1f; button.Snap(); }
-                    le.minWidth = width; le.preferredWidth = width;
-                    le.minHeight = requiredHeight; le.preferredHeight = requiredHeight;
-                    buttonRect.sizeDelta = new Vector2(width, requiredHeight);
-                    naturalWidth += width;
-                }
-                naturalWidth += Mathf.Max(0, actions.childCount - 1) * actionLayout.spacing;
-                var actionsElement = actions.GetComponent<LayoutElement>();
-                actionsElement.preferredWidth = naturalWidth;
-                actionsElement.minWidth = naturalWidth;
-                var height = avatarSize;
+                var height = UITheme.ButtonHeight;
                 var textHeight = 0f;
                 foreach (var text in texts.GetComponentsInChildren<TMP_Text>())
                 {
                     var width = text.GetComponent<RectTransform>().rect.width;
-                    if (width < 1f) continue;
-                    var required = MeasureTextHeight(text, width);
                     var le = text.GetComponent<LayoutElement>();
-                    le.minHeight = required; le.preferredHeight = required;
+                    if (width < 1f || le == null) continue;
+                    var required = MeasureTextHeight(text, width);
+                    le.minHeight = required;
+                    le.preferredHeight = required;
                     textHeight += required;
                 }
                 textHeight += Mathf.Max(0, texts.childCount - 1) * 3f;
                 height = Mathf.Max(height, textHeight);
-                for (var i = 0; i < actions.childCount; i++)
-                    height = Mathf.Max(height, LayoutUtility.GetPreferredHeight(actions.GetChild(i).GetComponent<RectTransform>()));
+                foreach (var button in actions.GetComponentsInChildren<UIButton>())
+                {
+                    var label = button.GetComponentInChildren<TMP_Text>();
+                    var le = button.GetComponent<LayoutElement>();
+                    if (label == null || le == null) continue;
+                    // Keep UIF's label insets and font; only grow vertically for wrapped translations.
+                    var width = label.GetComponent<RectTransform>().rect.width;
+                    if (width < 1f) continue;
+                    var required = Mathf.Max(UITheme.ButtonHeight,
+                        Mathf.Ceil(label.GetPreferredValues(label.text ?? string.Empty, width, 3.4028235E+38f).y) + 8f);
+                    le.minHeight = required;
+                    le.preferredHeight = required;
+                    height = Mathf.Max(height, required);
+                }
                 height += group.padding.top + group.padding.bottom;
-                element.minHeight = height; element.preferredHeight = height;
+                element.minHeight = height;
+                element.preferredHeight = height;
             }
             LayoutRebuilder.MarkLayoutForRebuild(content);
         }

@@ -4,7 +4,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Reflection;
-using System.Text.Json;
+using Newtonsoft.Json;
 
 namespace MaydayHostControl
 {
@@ -54,7 +54,17 @@ namespace MaydayHostControl
             foreach (var code in LanguageCodes)
             {
                 using var stream = assembly.GetManifestResourceStream("MaydayHostControl.Locales." + code + ".json");
-                if (stream != null) result[code] = JsonSerializer.Deserialize<Dictionary<string, string>>(stream);
+                if (stream != null)
+                {
+                    // 该 profile 里 StreamReader(Stream) 重载不可用（Stream 与 mscorlib 的装配不一致），
+                    // 直接按字节读出 JSON 文本。
+                    var buffer = new byte[stream.Length];
+                    var read = 0;
+                    int n;
+                    while (read < buffer.Length && (n = stream.Read(buffer, read, buffer.Length - read)) > 0) read += n;
+                    var json = System.Text.Encoding.UTF8.GetString(buffer, 0, read);
+                    result[code] = JsonConvert.DeserializeObject<Dictionary<string, string>>(json);
+                }
             }
             return result;
         }

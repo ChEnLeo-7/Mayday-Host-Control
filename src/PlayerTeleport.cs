@@ -1,8 +1,9 @@
-using Il2CppMayday;
-using Il2CppMayday.UI;
-using Il2CppMirror;
-using Il2CppTMPro;
+using Mayday;
+using Mayday.UI;
+using Mirror;
+using TMPro;
 using System;
+using System.Linq;
 using UnityEngine;
 
 namespace MaydayHostControl
@@ -29,7 +30,7 @@ namespace MaydayHostControl
             var target = GetLivePlayer(steamId);
             if (target == null || target.IsDead)
             {
-                GuiStatus = Loc.T("Player is no longer online");
+                ReportStatus(Loc.T("Player is no longer online"));
                 return;
             }
             TpWindowTarget = steamId;
@@ -88,12 +89,15 @@ namespace MaydayHostControl
             var position = target.transform.position;
             var yaw = target.transform.eulerAngles.y;
             host.ServerTeleport(position, yaw);
+            // 先快照一次在线玩家：GetLivePlayer 内部会复制 Online，放在循环里是 O(n²)。
+            var steamIds = Online.Values
+                .Where(v => v != null && v.SteamId != 0 && v.SteamId != steamId)
+                .Select(v => v.SteamId).Distinct().ToArray();
             var count = 0;
-            foreach (var pair in Online)
+            foreach (var id in steamIds)
             {
-                var player = GetLivePlayer(pair.Value.SteamId);
+                var player = GetLivePlayer(id);
                 if (player == null || player.IsDead) continue;
-                if (pair.Value.SteamId == steamId) continue;
                 try { player.ServerTeleport(position, yaw); count++; } catch { }
             }
             LogEvent("tp", "all-to-target target=" + steamId + " count=" + count);
@@ -107,8 +111,9 @@ namespace MaydayHostControl
             var position = host.transform.position;
             var yaw = host.transform.eulerAngles.y;
             var count = 0;
-            foreach (var pair in Online)
+            foreach (var pair in Online.ToArray())
             {
+                if (pair.Value == null || pair.Value.Pending) continue;
                 var player = GetLivePlayer(pair.Value.SteamId);
                 if (player == null || player.IsDead) continue;
                 if (IsLocalHostSteamId(pair.Value.SteamId)) continue;

@@ -1,19 +1,17 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.IO;
 using System.Net;
-using System.Net.Http;
-using System.Text.Json;
+using Newtonsoft.Json.Linq;
 using System.Linq;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using HarmonyLib;
-using Il2CppInterop.Runtime;
-using Il2CppInterop.Runtime.InteropTypes.Arrays;
-using Il2CppMayday.UI;
-using Il2CppMirror;
-using Il2CppTMPro;
-using Il2CppSteamworks;
+using Mayday.UI;
+using Mirror;
+using TMPro;
+using Steamworks;
 using UnityEngine;
 using UnityEngine.UI;
 using UnityEngine.EventSystems;
@@ -34,8 +32,6 @@ namespace MaydayHostControl
         private static bool GuiShortcutCapture;
         private static bool GuiShortcutCaptureEscapeDown;
         private static int GuiShortcutCaptureTarget;
-        private static UIToggle FreeLookInvertToggle;
-        private static int FreeLookInvertRefreshFrame = -1;
         private static UIToggle CameraFlyControlsToggle;
         private static int CameraFlyControlsRefreshFrame = -1;
         private static UIToggle ForceAutopilotToggle;
@@ -46,25 +42,31 @@ namespace MaydayHostControl
         private static bool CursorReconcilePending;
         private static RectTransform GuiRoot;
         private static RectTransform GuiCardRoot;
+        private static RectTransform GuiFooterRoot;
         private static TMP_Text GuiSubtitleLabel;
         private static CanvasGroup GuiCanvasGroup;
         private static bool GuiClosing;
         private static int GuiClosingFrame = -1;
         private static bool GuiLanguageRefreshPending;
 
-        // ---- Update check (GitHub Releases) ---------------------------------
-        private const string UpdateApiUrl = "https://api.github.com/repos/ChEnLeo-7/Mayday-Host-Control/releases/latest";
+        // ---- Update check (GitHub tags) -------------------------------------
         private const string UpdateRepoUrl = "https://github.com/ChEnLeo-7/Mayday-Host-Control";
+        private const string UpdateTagsUrl = "https://api.github.com/repos/ChEnLeo-7/Mayday-Host-Control/tags?per_page=100";
+        private const string UpdateReleasesUrl = "https://api.github.com/repos/ChEnLeo-7/Mayday-Host-Control/releases?per_page=30";
 
-        private enum UpdateCheckStatus { NotChecked, Checking, UpToDate, Available, NoRelease, Failed }
+        private enum UpdateCheckStatus { NotChecked, Checking, UpToDate, Available, NoRelease, Failed, Downloading, Installed }
 
         private static readonly object UpdateGate = new();
         private static UpdateCheckStatus UpdateStatus = UpdateCheckStatus.NotChecked;
         private static string UpdateLatestVersion = string.Empty;
         private static string UpdateReleaseUrl = string.Empty;
+        private static string UpdateAssetUrl = string.Empty;
+        private static string UpdateAssetName = string.Empty;
+        private static string UpdateError = string.Empty;
         private static DateTime UpdateCheckedUtc;
         private static bool UpdateAutoCheckDone;
         private static volatile bool UpdateRefreshPending;
+        private static bool LastHostImmediateReviveAvailable;
         private static RectTransform GuiContent;
         private static RectTransform GuiPageContent;
         private static RectTransform GuiItemsContent;
@@ -93,37 +95,63 @@ namespace MaydayHostControl
             return tab == 0 || tab == SettingsTabIndex;
         }
         private static bool CurrentJoinAllowed => PanelOpenedForDefaults ? (DefaultRoomJoinable?.Value ?? true) : ManualJoinAllowed;
-        private static Il2CppMayday.UI.PauseScreen SourcePauseScreen;
+
+        private static void RefreshLobbyServiceReference()
+        {
+            var service = Plugin.ResolveSteamLobbyService();
+            if (service != null) LobbyService = service;
+        }
+        private static Mayday.UI.PauseScreen SourcePauseScreen;
         private static UIScreen UnderlyingTopScreen;
         private static bool PauseScreenHidden;
+        private static float PauseGroupAlphaStored = 1f;
+        private static bool PauseGroupInteractableStored = true;
+        private static bool PauseGroupRaycastsStored = true;
         private static bool OpenedFromPauseMenu;
         private static bool RestoreGameplayCursorWhenUncovered;
         private static string PendingCapacityText;
         private static string RoomVisibilityPending;
         private static bool RoomJoinablePending;
-        private static UIButton SaveRoomButton;
+        private static UISelector RoomVisibilitySelector;
+        private static UIToggle RoomPaintToggle;
         private static TMP_InputField RoomNameInputField;
         private static TMP_InputField CapacityInputField;
+        private static TMP_InputField RoomPasswordField;
         private static TMP_InputField MoneyInputField;
-        private static TMP_InputField GrantQuantityInputField;
-        private static TMP_InputField GrantItemSearchInputField;
+        private static string PendingMoneyText;
+        private static bool MoneyWasFocused;
+        private static TMP_InputField MilesInputField;
+        private static string PendingMilesText;
+        private static UIButton RoomPasswordEyeButton;
+        private static bool RoomPasswordShown;
+        private static string RoomPasswordDraft = string.Empty;
+        private static UIButton SaveRoomChangesButton;
+        private static bool RoomPendingActive;
+        private static bool RoomPaintPending;
+        private static string RoomBaselineName = string.Empty;
+        private static string RoomBaselineCapacity = string.Empty;
+        private static string RoomBaselineVisibility = string.Empty;
+        private static string RoomBaselinePassword = string.Empty;
+        private static string RoomBaselineMoney = string.Empty;
+        private static string RoomBaselineMiles = string.Empty;
+        private static bool RoomBaselineJoinable;
+        private static bool RoomBaselinePaint;
         private static string SelectedGrantSteamId = string.Empty;
-        private static string SelectedGrantItemId = string.Empty;
-        private static string GrantQuantityText = "1";
-        private static string GrantItemSearchText = string.Empty;
-        private static string GrantStatus = string.Empty;
         private sealed class GrantTarget
         {
             public string Key;
             public string Name;
-            public Il2CppMayday.PlayerNet Player;
+            public Mayday.PlayerNet Player;
         }
         private static UIToggle RoomJoinableToggle;
         private static int RoomJoinableVisualRefreshFrame = -1;
+        private static bool RoomNameWasFocused;
+        private static bool CapacityWasFocused;
+        private static bool RoomPasswordWasFocused;
+        private static bool RoomInputBlurRefreshPending;
         private static UIButton EliminateAllFooterButton;
         private static UIButton KickAllFooterButton;
         private static UIButton RespawnAllFooterButton;
-        private static UIButton BlacklistFooterButton;
         private static UIButton CloseFooterButton;
         private static bool GuiMouseDown;
         private static float NextOverviewRefreshTime;
@@ -139,14 +167,12 @@ namespace MaydayHostControl
 
         private static class NativeInput
         {
-            [StructLayout(LayoutKind.Sequential)]
             internal struct Point
             {
                 public int X;
                 public int Y;
             }
 
-            [StructLayout(LayoutKind.Sequential)]
             private struct Rect
             {
                 public int Left;
@@ -164,16 +190,35 @@ namespace MaydayHostControl
             [DllImport("user32.dll")]
             private static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
 
+            [DllImport("imm32.dll")]
+            private static extern IntPtr ImmGetContext(IntPtr window);
+
+            [DllImport("imm32.dll", CharSet = CharSet.Unicode)]
+            private static extern int ImmGetCompositionStringW(IntPtr context, uint index, IntPtr buffer, uint length);
+
+            [DllImport("imm32.dll")]
+            private static extern bool ImmReleaseContext(IntPtr window, IntPtr context);
+
+            internal static bool HasImeComposition()
+            {
+                var window = GetForegroundWindow();
+                if (window == IntPtr.Zero) return false;
+                var context = ImmGetContext(window);
+                if (context == IntPtr.Zero) return false;
+                try { return ImmGetCompositionStringW(context, 0x0008, IntPtr.Zero, 0) > 0; }
+                finally { ImmReleaseContext(window, context); }
+            }
+
             internal static bool IsGameWindowForeground()
             {
                 try
                 {
-                    var handle = Process.GetCurrentProcess().MainWindowHandle;
+                    var handle = NativeWindow.GameWindowHandle();
                     var foreground = GetForegroundWindow();
                     if (foreground == IntPtr.Zero) return false;
                     if (handle != IntPtr.Zero && foreground == handle) return true;
                     GetWindowThreadProcessId(foreground, out var processId);
-                    return processId == (uint)Process.GetCurrentProcess().Id;
+                    return processId == NativeWindow.CurrentProcessId();
                 }
                 catch { return false; }
             }
@@ -193,7 +238,7 @@ namespace MaydayHostControl
             internal static bool TryGetCursorPosition(out Vector2 position)
             {
                 position = default;
-                var window = Process.GetCurrentProcess().MainWindowHandle;
+                var window = NativeWindow.GameWindowHandle();
                 if (window == IntPtr.Zero || !GetCursorPos(out var point) ||
                     !ScreenToClient(window, ref point) || !GetClientRect(window, out var rect)) return false;
 
@@ -350,7 +395,7 @@ namespace MaydayHostControl
             return (GuiVisible || GuiShortcutCapture) && IsMouseAxis(axisName);
         }
 
-        internal static bool ShouldBlockGameInput => GuiVisible || GuiShortcutCapture || BroadcastChatOpen;
+        internal static bool ShouldBlockGameInput => GuiVisible || GuiShortcutCapture;
 
         // 单一鼠标状态入口：关闭面板/聊天、焦点恢复、暂停/界面收起时都按“当前状态”重算，
         // 不再回放打开前的快照。
@@ -367,10 +412,10 @@ namespace MaydayHostControl
 
             var root = UIRoot.Instance;
             var gameMode = root != null && root.CurrentMode == UIRoot.Mode.Game;
-            var uiOpen = !gameMode || root.Covered || root.TopScreen != null ||
+            var uiOpen = !gameMode || root.TopScreen != null ||
                          (root.Pause != null && root.Pause.IsOpen) ||
                          (root.Console != null && root.Console.IsOpen) ||
-                         GuiVisible || GuiShortcutCapture || BroadcastChatOpen;
+                         GuiVisible || GuiShortcutCapture;
             if (uiOpen)
             {
                 Cursor.lockState = CursorLockMode.None;
@@ -381,9 +426,9 @@ namespace MaydayHostControl
 
             Cursor.lockState = CursorLockMode.Locked;
             Cursor.visible = false;
-            Il2CppMayday.GameInput.LookCaptured = false;
+            Mayday.GameInput.LookCaptured = false;
             RestoreGameplayCursorWhenUncovered = false;
-            LogEvent("gui-cursor-restored", "destination=game locked=true visible=false lookCaptured=" + Il2CppMayday.GameInput.LookCaptured + " inputBlocked=" + Il2CppMayday.GameInput.Blocked);
+            LogEvent("gui-cursor-restored", "destination=game locked=true visible=false lookCaptured=" + Mayday.GameInput.LookCaptured + " inputBlocked=" + Mayday.GameInput.Blocked);
         }
 
         internal static void RestoreCursorAfterReturningToGame()
@@ -397,8 +442,8 @@ namespace MaydayHostControl
                 return;
             }
             // Let native menus/dialogs finish closing before recapturing gameplay input.
-            if (!Application.isFocused || root.Covered || root.TopScreen != null || (root.Pause != null && root.Pause.IsOpen) ||
-                (root.Console != null && root.Console.IsOpen) || BroadcastChatOpen) return;
+            if (!Application.isFocused || root.TopScreen != null || (root.Pause != null && root.Pause.IsOpen) ||
+                (root.Console != null && root.Console.IsOpen)) return;
             // In this game LookCaptured means another system owns look input:
             // GameInput.Look returns zero while it is true. Release that claim when resuming gameplay.
             ReconcileCursorState();
@@ -413,6 +458,15 @@ namespace MaydayHostControl
 
         public override void OnUpdate()
         {
+            RefreshLobbyServiceReference();
+            SyncOnlinePlayers();
+            ReportMod.LoadBlacklist();
+            ReportMod.SyncNativeBlacklist();
+            ReportMod.TickOnlineBlacklist();
+            TickBlacklistWindow();
+            ReportMod.TickPendingReports();
+            TickHostStateProbe();
+            PullRoomNameFromLobby();
             if (GuiClosing && GuiClosingFrame >= 0 && Time.frameCount > GuiClosingFrame + 30)
             {
                 // Tween callbacks can be lost when the screen layer is destroyed; never let this gate stick.
@@ -423,8 +477,13 @@ namespace MaydayHostControl
             if (GuiLanguageRefreshPending) RefreshLocalizedShell();
             TickWorldTimeFlow();
             TickWorldTimeDisplay();
-            TickBroadcastChat();
-            TickMemberRelayAdvertisement();
+            TickHostImmediateReviveState();
+            var hostReviveAvailable = HostImmediateReviveAvailable;
+            if (hostReviveAvailable != LastHostImmediateReviveAvailable)
+            {
+                LastHostImmediateReviveAvailable = hostReviveAvailable;
+                if (GuiVisible && GuiTab == 0) RebuildContent();
+            }
             TickThirdPersonToggle();
             TickCameraFlyToggle();
             TickCameraFlyControlsToggle();
@@ -445,14 +504,11 @@ namespace MaydayHostControl
             {
                 KeepCursorAvailableForPanel();
                 RefreshAdaptiveLayout();
-                RefreshRoomJoinableToggleVisual();
                 RefreshWorldDispatchToggleVisual();
                 UpdatePlayerCardUi();
                 if (GuiTab == 0 && Time.unscaledTime >= NextOverviewRefreshTime) RefreshOverviewMetrics();
                 RefreshFocusedRoomInputs();
                 RefreshItemUi();
-                RefreshPanelHoverStyles();
-                RefreshFreeLookInvertToggleVisual();
                 HandleBlankPanelClick();
                 var uiRoot = UIRoot.Instance;
                 if (!CanOpenPanel || PanelOpenedForDefaults != CanConfigureNextRoom || uiRoot == null || uiRoot.ScreenLayer == null || GuiRoot == null || GuiScreenLayer != uiRoot.ScreenLayer)
@@ -461,7 +517,6 @@ namespace MaydayHostControl
                     SetGuiVisible(false);
                 }
             }
-
 
             if (GuiShortcutCapture && !GuiVisible) ClearShortcutCaptureState();
             if (GuiShortcutCapture)
@@ -483,7 +538,7 @@ namespace MaydayHostControl
                     {
                         if (!IsBindableVirtualKey(key) || key == 0x1B) continue;
                         if ((NativeInput.GetAsyncKeyState(key) & 0x8000) == 0) continue;
-                        if (GuiShortcutCaptureTarget == 1) SetBroadcastShortcut(key); else if (GuiShortcutCaptureTarget == 2) SetThirdPersonShortcut(key); else if (GuiShortcutCaptureTarget == 3) SetThirdPersonFreeLookShortcut(key); else if (GuiShortcutCaptureTarget == 4) SetCameraFlyShortcut(key); else if (GuiShortcutCaptureTarget == 5) SetCameraFlyControlsShortcut(key); else if (GuiShortcutCaptureTarget == 6) SetForceAutopilotShortcut(key); else if (GuiShortcutCaptureTarget == 7) SetHideHudShortcut(key); else SetPanelShortcut(key);
+                        if (GuiShortcutCaptureTarget == 2) SetThirdPersonShortcut(key); else if (GuiShortcutCaptureTarget == 3) SetThirdPersonFreeLookShortcut(key); else if (GuiShortcutCaptureTarget == 4) SetCameraFlyShortcut(key); else if (GuiShortcutCaptureTarget == 5) SetCameraFlyControlsShortcut(key); else if (GuiShortcutCaptureTarget == 6) SetForceAutopilotShortcut(key); else if (GuiShortcutCaptureTarget == 7) SetHideHudShortcut(key); else SetPanelShortcut(key);
                         break;
                     }
                 }
@@ -500,7 +555,9 @@ namespace MaydayHostControl
             }
 
             var shortcutDown = (NativeInput.GetAsyncKeyState(GetPanelVirtualKey()) & 0x8000) != 0;
-            if (shortcutDown && !GuiShortcutDown && !BroadcastChatOpen)
+            var shortcutPressed = shortcutDown && !GuiShortcutDown;
+            GuiShortcutDown = shortcutDown; // Consume the edge before opening can run page constructors.
+            if (shortcutPressed)
             {
                 if (GuiVisible) SetGuiVisible(false);
                 else if (CanOpenPanel) SetGuiVisible(true);
@@ -515,87 +572,43 @@ namespace MaydayHostControl
 
         internal static bool IsListPointerHeld => (NativeInput.GetAsyncKeyState(0x01) & 0x8000) != 0;
 
-        private static void RefreshPanelHoverStyles()
-        {
-            if (GuiCardRoot == null) return;
-            // Room and Settings use the game's native hover outline; other pages keep the previous look.
-            var useNativeOutline = GuiTab == 2 || GuiTab == SettingsTabIndex;
-            var buttons = GuiCardRoot.GetComponentsInChildren<UIButton>(true);
-            for (var i = 0; i < buttons.Length; i++)
-            {
-                var button = buttons[i];
-                if (button == null) continue;
-                // Hover darkens the current base color without replacing the native selected palette.
-                var keyName = button.name;                 if (keyName == "ShortcutCapture" || keyName == "BroadcastShortcutCapture" || keyName == "ThirdPersonShortcutButton") continue;
-                var background = button.selected ? button.bgSelected : button.bgNormal;
-                button.bgHover = Color.Lerp(background, UITheme.Ink, 0.07f);
-                if (useNativeOutline) continue;
-                if (button.Ring != null) button.Ring.enabled = false;
-                foreach (var outline in button.GetComponentsInChildren<Outline>(true))
-                    outline.enabled = false;
-                foreach (var effect in button.GetComponentsInChildren<UISelectFx>(true))
-                {
-                    effect.enabled = false;
-                    if (effect.ring != null) effect.ring.enabled = false;
-                    foreach (var outline in effect.GetComponentsInChildren<Outline>(true))
-                        outline.enabled = false;
-                }
-            }
-        }
-
         public override void OnLateUpdate()
         {
             SmoothListScroll.Prune();
             RefreshItemPointerVisuals();
-            TickBroadcastChatLate();
             TickThirdPersonCameraLate();
             if (GuiVisible) ReleaseFreeCameraInput();
-            if (GuiVisible) RefreshNavigationFocusEffects();
             RestoreCursorAfterReturningToGame();
             if (CursorReconcilePending && Application.isFocused) ReconcileCursorState();
-        }
-
-        private static void RefreshNavigationFocusEffects()
-        {
-            if (GuiNavButtons == null) return;
-            for (var i = 0; i < GuiNavButtons.Length; i++)
-            {
-                var button = GuiNavButtons[i];
-                if (button == null) continue;
-                if (button.Ring != null) button.Ring.enabled = false;
-                foreach (var outline in button.GetComponentsInChildren<Outline>(true))
-                    outline.enabled = false;
-                foreach (var effect in button.GetComponentsInChildren<UISelectFx>(true))
-                {
-                    effect.enabled = false;
-                    if (effect.ring != null) effect.ring.enabled = false;
-                }
-            }
         }
 
         public override void OnDeinitializeMelon()
         {
             ClearShortcutCaptureState();
-            if (BroadcastChatOpen) CloseBroadcastChat();
             SetGuiVisible(false);
-            Running = false;
             if (GuiRoot != null) UnityEngine.Object.Destroy(GuiRoot.gameObject);
             GuiRoot = null;
             Log?.LogInfo("[MaydayHostControl] 已卸载");
         }
 
-        internal static void InstallPauseMenuButton(Il2CppMayday.UI.PauseScreen screen)
+        internal static void InstallPauseMenuButton(Mayday.UI.PauseScreen screen)
         {
             if (!CanOpenPanel || UIRoot.Instance == null || UIRoot.Instance.CurrentMode != UIRoot.Mode.Game ||
-                screen == null || screen.inviteBtn == null || PauseMenuButton != null) return;
+                screen == null || PauseMenuButton != null) return;
             try
             {
-                var parent = screen.inviteBtn.transform.parent;
+                // 官方 1.x 把 inviteBtn 收成私有字段：用反射取官方邀请按钮作为锚点，
+                // 取不到（官方再次调整布局）时退回屏幕根节点，仍贴着官方机长菜单。
+                var invite = PauseInviteButton(screen);
+                // 锚点缺失时退回官方左侧竖排容器 leftCol（仍是官方布局），最后才退到屏幕根节点。
+                var parent = invite != null
+                    ? invite.transform.parent
+                    : (PauseLeftColumn(screen) != null ? PauseLeftColumn(screen).transform : screen.transform);
                 PauseMenuButton = UIF.Button(parent, "HostControlButton", Loc.T("Better Host Management"),
                     NativeAction(() => OpenFromPauseMenu(screen)), ButtonStyle.Secondary, 0f, UITheme.ButtonHeight,
-                    new Il2CppSystem.Nullable<GlyphId>(GlyphId.Key), -1f, -1f);
+                    new GlyphId?(GlyphId.Key), -1f, -1f);
                 if (PauseMenuButton.Label != null) PauseMenuButton.Label.Align = TextAlignmentOptions.Left;
-                PauseMenuButton.transform.SetSiblingIndex(screen.inviteBtn.transform.GetSiblingIndex() + 1);
+                if (invite != null) PauseMenuButton.transform.SetSiblingIndex(invite.transform.GetSiblingIndex() + 1);
                 LogEvent("native-menu-entry", "installed=true");
             }
             catch (Exception e)
@@ -604,27 +617,142 @@ namespace MaydayHostControl
             }
         }
 
+        // 暂停菜单的两个私有字段在每帧校验里都要读，FieldInfo 只解析一次。
+        private static readonly FieldInfo PauseInviteField = AccessTools.Field(typeof(Mayday.UI.PauseScreen), "inviteBtn");
+        private static readonly FieldInfo PauseLeftColumnField = AccessTools.Field(typeof(Mayday.UI.PauseScreen), "leftCol");
+
+        // 官方暂停菜单的左侧竖排容器（VerticalLayoutGroup 所在节点），作为入口的兜底父节点。
+        private static RectTransform PauseLeftColumn(Mayday.UI.PauseScreen screen)
+        {
+            try { return PauseLeftColumnField?.GetValue(screen) as RectTransform; }
+            catch { return null; }
+        }
+
+        // 反射读取官方暂停菜单的“邀请好友”按钮（字段在 1.x 变为 private）。
+        private static UIButton PauseInviteButton(Mayday.UI.PauseScreen screen)
+        {
+            try { return PauseInviteField?.GetValue(screen) as UIButton; }
+            catch { return null; }
+        }
+
+        // 每帧校验入口是否仍在：实例被暂停屏重建销毁、被换到别的父节点、或整屏 alpha 被留成 0 时都能自愈。
         private static void TryInstallPauseMenuButton()
         {
-            if (PauseMenuButton != null) return;
+            if (!CanOpenPanel) return;
             var root = UIRoot.Instance;
-            if (root != null && root.Pause != null && root.Pause.Built) InstallPauseMenuButton(root.Pause);
+            var screen = root != null ? root.Pause : null;
+            if (screen == null) return;
+            var invite = PauseInviteButton(screen);
+            var leftCol = PauseLeftColumn(screen);
+            var parent = invite != null
+                ? invite.transform.parent
+                : (leftCol != null ? leftCol.transform : screen.transform);
+            if (parent == null) return;
+
+            if (PauseMenuButton != null)
+            {
+                var button = PauseMenuButton;
+                var alive = button.gameObject != null && button.transform.parent == parent;
+                if (alive)
+                {
+                    if (invite != null && button.transform.GetSiblingIndex() != invite.transform.GetSiblingIndex() + 1)
+                        button.transform.SetSiblingIndex(invite.transform.GetSiblingIndex() + 1);
+                    if (button.Label != null)
+                    {
+                        var label = Loc.T("Better Host Management");
+                        if (!string.Equals(button.Label.Text, label, StringComparison.Ordinal)) button.Label.Text = label;
+                    }
+                    if (!button.gameObject.activeSelf) button.gameObject.SetActive(true);
+                    return;
+                }
+                UnityEngine.Object.Destroy(button.gameObject);
+                PauseMenuButton = null;
+            }
+            InstallPauseMenuButton(screen);
         }
 
         private static void TryInstallMainMenuHostButton()
         {
             var root = UIRoot.Instance;
-            if (MainMenuHostButton != null || root == null || root.Menu == null || !root.Menu.Built || root.Menu.playBtn == null) return;
+            if (MainMenuHostButton != null || root == null || root.Menu == null) return;
             InstallMainMenuHostButton(root.Menu);
+            InstallGroupButtons(root.Menu);
+        }
+
+        // 主菜单"退出"下方：模组 QQ 群 / TG 群，一行两个，总宽和大按钮一致。
+        private static readonly string QqGroupUrl = "https://qm.qq.com/q/jz2MkYLvl6";
+        private static readonly string TgGroupUrl = "https://t.me/maydayairways";
+        private static readonly Color QqGroupColor = new Color(0.72f, 0.72f, 0.74f, 1f);  // 灰白色
+        private static readonly Color TgGroupColor = new Color(0.16f, 0.58f, 0.90f, 1f);  // 蓝色
+        private static RectTransform GroupButtonsRow;
+        private const string GroupRowName = "HostControlGroupRow";
+
+        internal static void InstallGroupButtons(MainMenuScreen screen)
+        {
+            if (screen == null || GroupButtonsRow != null) return;
+            try
+            {
+                var quitField = AccessTools.Field(typeof(MainMenuScreen), "quitBtn");
+                var quitBtn = quitField != null ? quitField.GetValue(screen) as UIButton : null;
+                if (quitBtn == null) return;
+                var quitRect = quitBtn.GetComponent<RectTransform>();
+                if (quitRect == null) return;
+
+                var parent = quitRect.parent as RectTransform;
+                var row = UIF.Rect(GroupRowName, parent);
+                GroupButtonsRow = row;
+                // 紧跟退出按钮下方，宽度与高度对齐退出按钮。
+                row.anchorMin = quitRect.anchorMin;
+                row.anchorMax = quitRect.anchorMax;
+                row.pivot = quitRect.pivot;
+                row.sizeDelta = quitRect.sizeDelta;
+                row.anchoredPosition = quitRect.anchoredPosition + new Vector2(0f, -(quitRect.sizeDelta.y + 10f));
+                row.localScale = Vector3.one;
+                UIF.HLayout(row.gameObject, 8f, UIF.Pad(0), TextAnchor.MiddleCenter, true, true, false, false);
+
+                var qq = UIF.Button(row, "HostControlQqGroup", Loc.T("Mod QQ group"),
+                    NativeAction(() => OpenExternalUrl(QqGroupUrl)), ButtonStyle.Secondary, 120f, UITheme.ButtonHeight);
+                var tg = UIF.Button(row, "HostControlTgGroup", Loc.T("Mod TG group"),
+                    NativeAction(() => OpenExternalUrl(TgGroupUrl)), ButtonStyle.Secondary, 120f, UITheme.ButtonHeight);
+                TryRecolor(qq, QqGroupColor);
+                TryRecolor(tg, TgGroupColor);
+                UIF.LE(qq.gameObject, 0f, UITheme.ButtonHeight, 1f, 0f, 0f, UITheme.ButtonHeight);
+                UIF.LE(tg.gameObject, 0f, UITheme.ButtonHeight, 1f, 0f, 0f, UITheme.ButtonHeight);
+                LogEvent("main-menu-groups", "installed");
+            }
+            catch (Exception e) { LogEvent("main-menu-groups-error", e.GetType().Name + ": " + e.Message); }
+        }
+
+        private static void TryRecolor(UIButton button, Color color)
+        {
+            if (button == null) return;
+            try
+            {
+                var dark = Color.Lerp(color, UITheme.Ink, 0.12f);
+                button.SetColors(color, dark, dark, UITheme.Paper, UITheme.Paper);
+                button.bgSelected = color;
+                button.fgSelected = UITheme.Paper;
+            }
+            catch { }
+        }
+
+        private static void OpenExternalUrl(string url)
+        {
+            try
+            {
+                LogEvent("open-url", url);
+                Application.OpenURL(url);
+            }
+            catch (Exception e) { LogEvent("open-url-error", e.GetType().Name + ": " + e.Message); }
         }
 
         internal static void InstallMainMenuHostButton(MainMenuScreen screen)
         {
-            if (screen == null || screen.playBtn == null || MainMenuHostButton != null) return;
+            if (screen == null || MainMenuHostButton != null) return;
             var label = Loc.T("Better Host Management");
-            MainMenuHostButton = UIF.Button(screen.Rt, "HostControlDefaultsButton", label,
+            MainMenuHostButton = UIF.Button((UnityEngine.RectTransform)screen.transform, "HostControlDefaultsButton", label,
                 NativeAction(() => OpenFromMainMenu(screen)), ButtonStyle.Secondary, 260f, UITheme.ButtonHeight,
-                new Il2CppSystem.Nullable<GlyphId>(GlyphId.Key), -1f, -1f);
+                new GlyphId?(GlyphId.Key), -1f, -1f);
             if (MainMenuHostButton.Label != null) MainMenuHostButton.Label.Align = TextAlignmentOptions.Left;
             var width = GetMainMenuHostButtonWidth(MainMenuHostButton, label);
             // Keep the game's animated button column unchanged; place the entry at the top right.
@@ -639,11 +767,16 @@ namespace MaydayHostControl
             text.enableWordWrapping = false;
             text.overflowMode = TextOverflowModes.Overflow;
             text.text = label ?? string.Empty;
-            var preferred = text.GetPreferredValues(text.text, float.PositiveInfinity, UITheme.ButtonHeight).x;
+            var preferred = text.GetPreferredValues(text.text, 3.4028235E+38f, UITheme.ButtonHeight).x;
             var iconWidth = UITheme.ButtonHeight;
             return Mathf.Ceil(preferred + iconWidth + 48f);
         }
 
+        // 官方 1.x 把 UIScreen.Group / Rt 收成了 protected；Mono 下直接取组件即可。
+        private static CanvasGroup ScreenGroup(Mayday.UI.UIScreen screen)
+        {
+            return screen != null ? screen.GetComponent<CanvasGroup>() : null;
+        }
         private static void OpenFromMainMenu(MainMenuScreen screen)
         {
             if (!CanConfigureNextRoom) return;
@@ -651,7 +784,7 @@ namespace MaydayHostControl
             if (!SetGuiVisible(true)) { SourceMainMenuScreen = null; return; }
         }
 
-        private static void OpenFromPauseMenu(Il2CppMayday.UI.PauseScreen screen)
+        private static void OpenFromPauseMenu(Mayday.UI.PauseScreen screen)
         {
             SourcePauseScreen = screen;
             if (!SetGuiVisible(true))
@@ -659,11 +792,15 @@ namespace MaydayHostControl
                 SourcePauseScreen = null;
                 return;
             }
-            if (screen != null && screen.Group != null)
+            if (screen != null && ScreenGroup(screen) != null)
             {
-                screen.Group.alpha = 0f;
-                screen.Group.interactable = false;
-                screen.Group.blocksRaycasts = false;
+                var group = ScreenGroup(screen);
+                PauseGroupAlphaStored = group.alpha;
+                PauseGroupInteractableStored = group.interactable;
+                PauseGroupRaycastsStored = group.blocksRaycasts;
+                group.alpha = 0f;
+                group.interactable = false;
+                group.blocksRaycasts = false;
                 PauseScreenHidden = true;
             }
         }
@@ -681,6 +818,7 @@ namespace MaydayHostControl
             if (visible)
             {
                 PanelOpenedForDefaults = CanConfigureNextRoom;
+                RoomPendingActive = false;
                 if (PanelOpenedForDefaults)
                 {
                     GuiTab = 2;
@@ -690,7 +828,7 @@ namespace MaydayHostControl
                 PendingCapacityText = PlayerLimit?.Value.ToString() ?? "6";
                 RoomVisibilityPending = CurrentVisibility;
                 RoomJoinablePending = CurrentJoinAllowed;
-                DiscardPendingRoomChanges();
+
                 EnsureNativeScreenCreated();
                 RefreshPanelSubtitle();
                 if (GuiRoot == null)
@@ -702,10 +840,10 @@ namespace MaydayHostControl
                 LayoutLocalizedTabs(GuiRoot);
                 OpenedFromPauseMenu = SourcePauseScreen != null;
                 UnderlyingTopScreen = UIRoot.Instance != null ? UIRoot.Instance.TopScreen : null;
-                CloseBroadcastChat();
                 Cursor.lockState = CursorLockMode.None;
                 Cursor.visible = true;
                 GuiRoomNameInput = RoomName?.Value ?? string.Empty;
+                GuiStatus = string.Empty;
                 GuiVisible = true;
                 GuiClosing = false;
                 GuiClosingFrame = -1;
@@ -714,7 +852,7 @@ namespace MaydayHostControl
                 GuiRoot.SetAsLastSibling();
                 if (GuiCanvasGroup != null)
                 {
-                    Il2CppMayday.UI.UITween.Kill(GuiCanvasGroup);
+                    Mayday.UI.UITween.Kill(GuiCanvasGroup);
                     GuiCanvasGroup.alpha = 0f;
                     GuiCanvasGroup.interactable = true;
                     GuiCanvasGroup.blocksRaycasts = true;
@@ -725,22 +863,21 @@ namespace MaydayHostControl
                 if (PanelOpenedForDefaults)
                 {
                     SourceMainMenuScreen = UnderlyingTopScreen;
-                    if (SourceMainMenuScreen != null && SourceMainMenuScreen.Group != null)
+                    if (SourceMainMenuScreen != null && ScreenGroup(SourceMainMenuScreen) != null)
                     {
-                        SourceMainMenuScreen.Group.alpha = 0f;
-                        SourceMainMenuScreen.Group.interactable = false;
-                        SourceMainMenuScreen.Group.blocksRaycasts = false;
+                        ScreenGroup(SourceMainMenuScreen).alpha = 0f;
+                        ScreenGroup(SourceMainMenuScreen).interactable = false;
+                        ScreenGroup(SourceMainMenuScreen).blocksRaycasts = false;
                         MainMenuHidden = true;
                     }
                 }
-                if (GuiCanvasGroup != null) Il2CppMayday.UI.UITween.Fade(GuiCanvasGroup, 1f, 0.22f, Il2CppMayday.UI.Ease.OutQuad);
+                if (GuiCanvasGroup != null) Mayday.UI.UITween.Fade(GuiCanvasGroup, 1f, 0.22f, Mayday.UI.Ease.OutQuad);
                 return true;
             }
 
-            CloseBlacklistWindow();
             ClearShortcutCaptureState();
             if (GuiContent != null) SmoothListScroll.Cancel(GuiContent.GetComponentInParent<ScrollRect>());
-            DiscardPendingRoomChanges();
+
             GuiVisible = false;
             if (GuiCanvasGroup != null)
             {
@@ -748,8 +885,8 @@ namespace MaydayHostControl
                 GuiClosingFrame = Time.frameCount;
                 GuiCanvasGroup.interactable = false;
                 GuiCanvasGroup.blocksRaycasts = false;
-                Il2CppMayday.UI.UITween.Kill(GuiCanvasGroup);
-                Il2CppMayday.UI.UITween.Fade(GuiCanvasGroup, 0f, 0.18f, Il2CppMayday.UI.Ease.OutQuad, 0f,
+                Mayday.UI.UITween.Kill(GuiCanvasGroup);
+                Mayday.UI.UITween.Fade(GuiCanvasGroup, 0f, 0.18f, Mayday.UI.Ease.OutQuad, 0f,
                     NativeAction(() =>
                     {
                         if (GuiCanvasGroup != null && GuiRoot != null) GuiRoot.gameObject.SetActive(false);
@@ -759,18 +896,20 @@ namespace MaydayHostControl
             }
             else if (GuiRoot != null) GuiRoot.gameObject.SetActive(false);
             LogEvent("gui-visibility", "visible=false nativeGameUi=true");
-            if (OpenedFromPauseMenu && PauseScreenHidden && SourcePauseScreen != null && SourcePauseScreen.Group != null)
+            if (PauseScreenHidden && SourcePauseScreen != null && ScreenGroup(SourcePauseScreen) != null)
             {
-                SourcePauseScreen.Group.alpha = 1f;
-                SourcePauseScreen.Group.interactable = true;
-                SourcePauseScreen.Group.blocksRaycasts = true;
+                // 原样恢复关闭面板前记录的可见性，避免异常关闭把整屏 alpha 留成 0。
+                var group = ScreenGroup(SourcePauseScreen);
+                group.alpha = PauseGroupAlphaStored;
+                group.interactable = PauseGroupInteractableStored;
+                group.blocksRaycasts = PauseGroupRaycastsStored;
                 if (PauseMenuButton != null) UIScreen.Select(PauseMenuButton.gameObject);
             }
-            if (MainMenuHidden && SourceMainMenuScreen != null && SourceMainMenuScreen.Group != null)
+            if (MainMenuHidden && SourceMainMenuScreen != null && ScreenGroup(SourceMainMenuScreen) != null)
             {
-                SourceMainMenuScreen.Group.alpha = 1f;
-                SourceMainMenuScreen.Group.interactable = true;
-                SourceMainMenuScreen.Group.blocksRaycasts = true;
+                ScreenGroup(SourceMainMenuScreen).alpha = 1f;
+                ScreenGroup(SourceMainMenuScreen).interactable = true;
+                ScreenGroup(SourceMainMenuScreen).blocksRaycasts = true;
                 SourceMainMenuScreen.FocusDefault();
             }
             MainMenuHidden = false;
@@ -785,7 +924,6 @@ namespace MaydayHostControl
             RoomVisibilityPending = null;
             RoomJoinablePending = ManualJoinAllowed;
             GuiRoomNameInput = RoomName?.Value ?? string.Empty;
-            UpdateRoomSaveButtons();
             ReconcileCursorState();
             return true;
         }
@@ -794,29 +932,23 @@ namespace MaydayHostControl
         {
             ResetItemUi();
             GuiCardRoot = null;
+            GuiFooterRoot = null;
             GuiSubtitleLabel = null;
             ItemFavoritesHeaderButton = null;
             ItemPopupRoot = null;
             MainPanelInteraction = null;
-            BlacklistWindow = null;
-            BlacklistContent = null;
-            BlacklistFooterButton = null;
             EliminateAllFooterButton = null;
             KickAllFooterButton = null;
             RespawnAllFooterButton = null;
             CloseFooterButton = null;
             PlayerAvatars.Clear();
-            BlacklistAvatars.Clear();
             ResetOverviewReferences();
-            RoomNameInputField = null;
-            CapacityInputField = null;
+            RoomVisibilitySelector = null;
+            RoomPaintToggle = null;
+            RoomPasswordField = null;
             MoneyInputField = null;
-            GrantQuantityInputField = null;
-            GrantItemSearchInputField = null;
-            GrantStatus = string.Empty;
-            RoomJoinableToggle = null;
-            RoomJoinableVisualRefreshFrame = -1;
-            SaveRoomButton = null;
+            SaveRoomChangesButton = null;
+            RoomPasswordEyeButton = null;
             GuiNavButtons = null;
             GuiContent = null;
             GuiPageContent = null;
@@ -834,7 +966,7 @@ namespace MaydayHostControl
             // Preserve pending room values and the original pause/cursor restoration state.
             // This runs after the selector callback returns, before updating any GUI references.
             if (EventSystem.current != null) EventSystem.current.SetSelectedGameObject(null);
-            if (GuiCanvasGroup != null) Il2CppMayday.UI.UITween.Kill(GuiCanvasGroup);
+            if (GuiCanvasGroup != null) Mayday.UI.UITween.Kill(GuiCanvasGroup);
             if (GuiRoot != null)
             {
                 GuiRoot.gameObject.SetActive(false);
@@ -855,6 +987,12 @@ namespace MaydayHostControl
                 UnityEngine.Object.Destroy(MainMenuHostButton.gameObject);
             }
             MainMenuHostButton = null;
+            if (GroupButtonsRow != null)
+            {
+                GroupButtonsRow.gameObject.SetActive(false);
+                UnityEngine.Object.Destroy(GroupButtonsRow.gameObject);
+            }
+            GroupButtonsRow = null;
             TryInstallPauseMenuButton();
             TryInstallMainMenuHostButton();
             if (!GuiVisible) return;
@@ -882,7 +1020,7 @@ namespace MaydayHostControl
             var uiRoot = UIRoot.Instance;
             if (uiRoot == null || uiRoot.ScreenLayer == null) return;
             if (GuiRoot != null && GuiScreenLayer == uiRoot.ScreenLayer) return;
-            if (GuiCanvasGroup != null) Il2CppMayday.UI.UITween.Kill(GuiCanvasGroup);
+            if (GuiCanvasGroup != null) Mayday.UI.UITween.Kill(GuiCanvasGroup);
             if (GuiRoot != null)
             {
                 GuiRoot.gameObject.SetActive(false);
@@ -902,50 +1040,54 @@ namespace MaydayHostControl
             var card = UIF.Panel(GuiRoot, "Card", UITheme.Paper, UITheme.RadiusLarge, true, true);
             GuiCardRoot = card.Root;
             MainPanelInteraction = card.Root.gameObject.AddComponent<CanvasGroup>();
-            UIF.At(card.Root, UIF.Center, Vector2.zero, new Vector2(1180f, 900f));
+            // Official SettingsScreen design size; UIFitScaler is the same scaler used by UIScreen.FitHost.
+            var fit = UIF.Rect("Fit", GuiRoot);
+            UIF.Stretch(fit);
+            fit.gameObject.AddComponent<UIFitScaler>().designSize = new Vector2(1180f, 860f);
+            card.Root.SetParent(fit, false);
+            UIF.At(card.Root, UIF.Center, Vector2.zero, new Vector2(1180f, 860f));
 
-            var titleText = NativeText(card.Root, "Title", Loc.T("Better Host Management"), UITheme.SizeHeader, UITheme.Navy, TextAlignmentOptions.Left, 32f, 22f, 1116f, 48f, false);
-            titleText.GetComponent<TMP_Text>().enableAutoSizing = true;
-            titleText.GetComponent<TMP_Text>().fontSizeMin = UITheme.SizeBody;
-            var subtitle = IsMemberSession ? string.Empty : Loc.T("Better Host Management · Host-only");
-            var subtitleText = NativeText(card.Root, "Subtitle", subtitle, UITheme.SizeSmall, UITheme.InkSoft, TextAlignmentOptions.Left, 32f, 68f, 1116f, 28f, false);
-            GuiSubtitleLabel = subtitleText.GetComponent<TMP_Text>();
-            RefreshPanelSubtitle();
-            subtitleText.GetComponent<TMP_Text>().enableAutoSizing = true;
-            subtitleText.GetComponent<TMP_Text>().fontSizeMin = UITheme.SizeSmall * 0.8f;
-
+            var header = UIF.Row(card.Root, "Header", 60f, 12f);
+            UIF.At(header, UIF.TopLeft, new Vector2(40f, -30f), new Vector2(1100f, 60f));
+            var titleText = UIF.Text(header, "Title", Loc.T("Better Host Management"), 42f,
+                UITheme.Ink, TextAlignmentOptions.MidlineLeft, true);
+            UIF.LE(titleText.gameObject, -1f, 60f, 1f);
+            // 官方 SettingsScreen 头部：右上 52pt 关闭图标按钮。
+            var headerClose = UIF.IconButton(header, "ClosePanel", Mayday.UI.GlyphId.Cross,
+                NativeAction(() => { SetGuiVisible(false); }), ButtonStyle.Ghost, 52f);
+            UIF.LE(headerClose.gameObject, 52f, 52f);
+            GuiSubtitleLabel = null;
             GuiNavButtons = new UIButton[GuiTabs.Length];
-            var tabWidth = 216f;
-            var tabGap = 8f;
-            var tabsWidth = GuiTabs.Length * tabWidth + (GuiTabs.Length - 1) * tabGap;
-            var tabsX = (1180f - tabsWidth) * 0.5f;
+            var tabs = UIF.Rect("Tabs", card.Root);
+            UIF.At(tabs, UIF.TopLeft, new Vector2(40f, -100f), new Vector2(1100f, 56f));
+            UIF.HLayout(tabs.gameObject, 10f, null, TextAnchor.MiddleLeft, true, true, true, true);
             for (var i = 0; i < GuiTabs.Length; i++)
             {
                 var tabIndex = i;
-                GuiNavButtons[i] = NativeButton(card.Root, "Tab" + i, Loc.T(GuiTabs[i]), ButtonStyle.Tab,
-                    tabsX + i * (tabWidth + tabGap), 132f, tabWidth, 54f, () =>
+                GuiNavButtons[i] = UIF.Button(tabs, "Tab" + i, Loc.T(GuiTabs[i]), NativeAction(() =>
                 {
                     if (!IsTabAvailable(tabIndex)) return;
-                    if (GuiTab == 2 && tabIndex != 2) DiscardPendingRoomChanges();
                     if (tabIndex == ItemsTabIndex) ItemFavoritesPage = false;
                     GuiTab = tabIndex;
                     GuiConfirmRecoveryId = null;
                     GuiConfirmDeleteId = null;
                     RebuildContent();
                     FocusCurrentTab();
-                });
+                }), ButtonStyle.Tab, 0f, 54f, null, 26f);
             }
             LayoutLocalizedTabs(card.Root);
+            // 页签下方不再画官方 TabLine：只保留各分区小标题下的分割线。
 
-            var contentScroll = UIF.Scroll(card.Root, "MainContentScroll", out GuiPageContent, pad: UIF.Pad(6, 6, 0, 12));
-            UIF.At(contentScroll.GetComponent<RectTransform>(), UIF.TopLeft, new Vector2(32f, -194f), new Vector2(NativeContentWidth, 522f));
+            var contentScroll = UIF.Scroll(card.Root, "MainContentScroll", out GuiPageContent, pad: UIF.Pad(6, 6, 26, 12));
+            // 官方 SettingsScreen：Pages = Stretch(40, 176, 34, 112) → 1106×572。
+            UIF.At(contentScroll.GetComponent<RectTransform>(), UIF.TopLeft, new Vector2(40f, -176f), new Vector2(1106f, 572f));
             contentScroll.horizontal = false;
             contentScroll.vertical = true;
             SmoothListScroll.Register(contentScroll);
             SmoothListScroll.SetEnabled(contentScroll, false);
             GuiMainScroll = contentScroll;
             GuiItemsContent = UIF.Rect("ItemsPageContent", card.Root);
-            UIF.At(GuiItemsContent, UIF.TopLeft, new Vector2(32f, -194f), new Vector2(NativeContentWidth, 522f));
+            UIF.At(GuiItemsContent, UIF.TopLeft, new Vector2(40f, -180f), new Vector2(NativeContentWidth, 510f));
             UIF.VLayout(GuiItemsContent.gameObject, 0f, UIF.Pad(6, 6, 0, 0), TextAnchor.UpperLeft, true, true, false, false);
             GuiItemsContent.gameObject.SetActive(false);
             GuiContent = GuiPageContent;
@@ -954,33 +1096,77 @@ namespace MaydayHostControl
             GuiContentVisibility.alpha = 1f;
             GuiContentVisibility.interactable = true;
             GuiContentVisibility.blocksRaycasts = true;
-            SaveRoomButton = NativeFooterButton(card.Root, "SaveRoomSettings", Loc.T("Save and apply"), ButtonStyle.Secondary, 580f, 142f, ApplyAllPendingSettings);
-            EliminateAllFooterButton = NativeFooterButton(card.Root, "EliminateAll", Loc.T("Eliminate all"), ButtonStyle.Secondary, 32f, 200f,
-                () => RunPanelAction(EliminateAllRemotePlayers));
+            var footer = UIF.Row(card.Root, "Footer", UITheme.ButtonHeight, 12f);
+            GuiFooterRoot = footer;
+            var footerLayout = footer.GetComponent<HorizontalLayoutGroup>();
+            footerLayout.childAlignment = TextAnchor.MiddleRight;
+            footerLayout.childForceExpandWidth = false;
+            UIF.At(footer, UIF.TopLeft, new Vector2(40f, -790f), new Vector2(1100f, UITheme.ButtonHeight));
+            var eliminateAllLabel = Loc.T("Eliminate all");
+            EliminateAllFooterButton = UIF.Button(card.Root, "EliminateAll", eliminateAllLabel,
+                NativeAction(() => RunPanelAction(EliminateAllRemotePlayers)), ButtonStyle.Secondary,
+                0f, UITheme.ButtonHeight, new GlyphId?(), -1f, -1f);
+            var eliminateAllWidth = GetFooterActionButtonWidth(EliminateAllFooterButton, eliminateAllLabel);
+            UIF.At(EliminateAllFooterButton.GetComponent<RectTransform>(), UIF.TopLeft,
+                new Vector2(40f, -790f), new Vector2(eliminateAllWidth, 54f));
             SetPlayerActionColors(EliminateAllFooterButton, EliminateYellow, UITheme.Ink);
-            KickAllFooterButton = NativeFooterButton(card.Root, "KickAll", Loc.T("Kick all"), ButtonStyle.Secondary, 244f, 200f,
-                () => RunPanelAction(KickAllRemotePlayers));
-            SetPlayerActionColors(KickAllFooterButton, KickRed, Color.white);
-            RespawnAllFooterButton = NativeFooterButton(card.Root, "RespawnAll", Loc.T("Revive all"), ButtonStyle.Secondary, 456f, 200f,
+            RespawnAllFooterButton = NativeFooterButton(footer, "RespawnAll", Loc.T("Revive all"), ButtonStyle.Secondary, 456f, 200f,
                 () => RunPanelLocalizedAction(RespawnAllPlayers));
             SetPlayerActionColors(RespawnAllFooterButton, UITheme.TealDk, Color.white);
-            BlacklistFooterButton = NativeFooterButton(card.Root, "OpenBlacklist", Loc.T("Blacklist"), ButtonStyle.Secondary, 690f, 188f, OpenBlacklistWindow);
-            CloseFooterButton = NativeFooterButton(card.Root, "Close", Loc.T("Close panel"), ButtonStyle.Primary, 888f, 260f, () => SetGuiVisible(false));
+            // 面板只保留标题栏右上角的关闭按钮（官方 SettingsScreen 样式）与 Esc，页脚不再放关闭面板。
+            // 房间页：存在未保存改动时，左下角出现「保存并应用」。
+            SaveRoomChangesButton = UIF.Button(card.Root, "SaveRoomChanges", Loc.T("Save and apply"),
+                NativeAction(() => RunPanelLocalizedAction(SaveRoomChanges)), ButtonStyle.Primary, 220f, 54f);
+            // 右下角（卡片 1180 宽，右侧留 40 与左侧对称）。
+            UIF.At(SaveRoomChangesButton.GetComponent<RectTransform>(), UIF.TopLeft, new Vector2(920f, -790f), new Vector2(220f, 54f));
+            UIF.LE(SaveRoomChangesButton.gameObject, 220f, 54f, 0f, 0f, 220f, 54f);
+            SaveRoomChangesButton.gameObject.SetActive(false);
             LayoutFooterButtons();
-            UpdateRoomSaveButtons();
             GuiRoot.gameObject.SetActive(false);
         }
 
         private static void RebuildContent()
         {
             if (GuiContent == null) return;
+            try
+            {
+                RebuildContentCore();
+            }
+            catch (Exception e)
+            {
+                Log?.LogError("[MaydayHostControl] page build failed tab=" + GuiTab + ": " + e);
+                // Do not leave the current or subsequent pages permanently transparent.
+                try
+                {
+                    ResetItemUi();
+                    ResetOverviewReferences();
+                    ClearPageChildren(GuiContent);
+                    NativeDisplayRow(GuiContent, Loc.T("Status"), Loc.T("Action failed: {0}", e.Message), true);
+                }
+                catch (Exception fallbackError)
+                {
+                    Log?.LogError("[MaydayHostControl] page error fallback failed: " + fallbackError);
+                }
+            }
+            finally
+            {
+                FinishAdaptiveLayoutAfterRebuild();
+            }
+        }
+
+        private static void RebuildContentCore()
+        {
+            if (GuiContent == null) return;
             CloseItemPopup();
             if (ItemFavoritesHeaderButton != null)
                 ItemFavoritesHeaderButton.gameObject.SetActive(GuiTab == ItemsTabIndex);
             DestroyItemDock();
-            var contentWasVisible = GuiContentVisibility == null || GuiContentVisibility.alpha > 0.99f;
             var previousContent = GuiContent;
             var itemsTab = GuiTab == ItemsTabIndex;
+            // Settings viewport ends at y=762, leaving 28 design units before the footer at y=790.
+            // Restore the original height on other pages; Items retains its independent Dock budget.
+            var pageScrollRect = GuiMainScroll.GetComponent<RectTransform>();
+            pageScrollRect.sizeDelta = new Vector2(1106f, 572f);
             GuiMainScroll.gameObject.SetActive(!itemsTab);
             GuiItemsContent.gameObject.SetActive(itemsTab);
             GuiContent = itemsTab ? GuiItemsContent : GuiPageContent;
@@ -996,20 +1182,11 @@ namespace MaydayHostControl
                 GuiContentVisibility.blocksRaycasts = false;
             }
             PlayerAvatars.Clear();
-            if (BlacklistFooterButton != null) BlacklistFooterButton.gameObject.SetActive(NetworkServer.activeHost && GuiTab == 1);
             if (EliminateAllFooterButton != null) EliminateAllFooterButton.gameObject.SetActive(NetworkServer.activeHost && GuiTab == 1);
             if (KickAllFooterButton != null) KickAllFooterButton.gameObject.SetActive(NetworkServer.activeHost && GuiTab == 1);
             if (RespawnAllFooterButton != null) RespawnAllFooterButton.gameObject.SetActive(NetworkServer.activeHost && GuiTab == 1 && HasEliminatedPlayers());
             LayoutFooterButtons();
             ResetOverviewReferences();
-            RoomNameInputField = null;
-            CapacityInputField = null;
-            MoneyInputField = null;
-            GrantQuantityInputField = null;
-            GrantItemSearchInputField = null;
-            GrantStatus = string.Empty;
-            RoomJoinableToggle = null;
-            RoomJoinableVisualRefreshFrame = -1;
             ClearPageChildren(previousContent);
             if (GuiContent != previousContent) ClearPageChildren(GuiContent);
             for (var i = 0; i < GuiNavButtons.Length; i++)
@@ -1017,7 +1194,6 @@ namespace MaydayHostControl
                 if (GuiNavButtons[i] == null) continue;
                 GuiNavButtons[i].SetInteractable(IsTabAvailable(i));
                 GuiNavButtons[i].SetSelected(i == GuiTab);
-                if (GuiNavButtons[i].Ring != null) GuiNavButtons[i].Ring.enabled = false;
             }
 
             if (IsMemberSession)
@@ -1026,7 +1202,6 @@ namespace MaydayHostControl
                 {
                     NativeSettingsSection(GuiContent, Loc.T("Host permissions"));
                     NativeDisplayRow(GuiContent, Loc.T("Status"), Loc.T("Only available when hosting a room"), true);
-                    if (contentWasVisible) FinishAdaptiveLayoutAfterRebuild();
                     return;
                 }
             }
@@ -1034,7 +1209,6 @@ namespace MaydayHostControl
             {
                 NativeSettingsSection(GuiContent, Loc.T("Host permissions"));
                 NativeDisplayRow(GuiContent, Loc.T("Status"), Loc.T("Create a single-player or Steam room on this computer first."), true);
-                if (contentWasVisible) FinishAdaptiveLayoutAfterRebuild();
                 return;
             }
 
@@ -1046,8 +1220,8 @@ namespace MaydayHostControl
                 case 3: BuildItems(); break;
                 case 4: BuildSettings(); break;
             }
-            UpdateRoomSaveButtons();
-            if (contentWasVisible) FinishAdaptiveLayoutAfterRebuild();
+            RefreshRoomSaveButton();
+            AdaptiveLayoutDirty = true;
         }
 
         private static void ClearPageChildren(RectTransform content)
@@ -1078,30 +1252,22 @@ namespace MaydayHostControl
 
         private static void FinishAdaptiveLayoutAfterRebuild()
         {
-            StabilizeContentLayout();
-            if (GuiContentVisibility != null)
+            try { StabilizeContentLayout(); }
+            catch (Exception e) { Log?.LogError("[MaydayHostControl] page layout failed tab=" + GuiTab + ": " + e); }
+            finally
             {
-                GuiContentVisibility.alpha = 1f;
-                GuiContentVisibility.interactable = true;
-                GuiContentVisibility.blocksRaycasts = true;
+                if (GuiContentVisibility != null)
+                {
+                    GuiContentVisibility.alpha = 1f;
+                    GuiContentVisibility.interactable = true;
+                    GuiContentVisibility.blocksRaycasts = true;
+                }
             }
         }
 
         private static void PrepareAdaptiveLayoutBeforeShow()
         {
-            if (GuiContentVisibility != null)
-            {
-                GuiContentVisibility.alpha = 0f;
-                GuiContentVisibility.interactable = false;
-                GuiContentVisibility.blocksRaycasts = false;
-            }
-            StabilizeContentLayout();
-            if (GuiContentVisibility != null)
-            {
-                GuiContentVisibility.alpha = 1f;
-                GuiContentVisibility.interactable = true;
-                GuiContentVisibility.blocksRaycasts = true;
-            }
+            FinishAdaptiveLayoutAfterRebuild();
         }
 
         private static void BuildOverview()
@@ -1114,11 +1280,18 @@ namespace MaydayHostControl
                 RefreshOverviewMetrics();
                 return;
             }
+            if (NetworkServer.activeHost && HostImmediateReviveAvailable)
+            {
+                NativeSettingsSection(GuiContent, Loc.T("Host revival"));
+                NativeDisplayRow(GuiContent, Loc.T("Host is eliminated"), Loc.T("Revive at a safe location without waiting for landing."), true);
+                NativeButton(GuiContent, "HostImmediateRevive", Loc.T("Revive host now"), ButtonStyle.Primary, 320f, 44f,
+                    () => RunPanelLocalizedAction(ReviveHostImmediately));
+            }
+
             NativeSettingsSection(GuiContent, Loc.T("Room status"));
             var serverMetrics = UIF.Rect("Overview.ServerMetrics", GuiContent);
             UIF.LE(serverMetrics.gameObject, -1f, -1f, 1f, 0f, -1f, 1f);
             UIF.VLayout(serverMetrics.gameObject, 8f, UIF.Pad(0), TextAnchor.UpperLeft, true, true, true, false);
-
 
             var roomGrid = UIF.Rect("Overview.RoomGrid", serverMetrics);
             UIF.LE(roomGrid.gameObject, -1f, 0f, 1f, 0f, -1f, 0f);
@@ -1170,9 +1343,9 @@ namespace MaydayHostControl
             UIF.VLayout(flightMetrics.gameObject, 8f, UIF.Pad(0), TextAnchor.UpperLeft, true, true, true, false);
 
             var flightRow = AddOverviewMetricRow(flightMetrics,
-                (Loc.T("Phase"), Il2CppMayday.GameState.Instance != null ? Loc.T(Il2CppMayday.GameState.Instance.Phase.ToString()) : Loc.T("Not initialized")),
-                (Loc.T("Leg"), (Il2CppMayday.GameState.Instance != null ? Il2CppMayday.GameState.Instance.Leg : -1).ToString()),
-                (Loc.T("Money"), "$" + (Il2CppMayday.GameState.Instance != null ? Il2CppMayday.GameState.Instance.Money : 0)));
+                (Loc.T("Phase"), Mayday.GameState.Instance != null ? Loc.T(Mayday.GameState.Instance.Phase.ToString()) : Loc.T("Not initialized")),
+                (Loc.T("Leg"), (Mayday.GameState.Instance != null ? Mayday.GameState.Instance.Leg : -1).ToString()),
+                (Loc.T("Money"), "$" + (Mayday.GameState.Instance != null ? Mayday.GameState.Instance.Money : 0)));
             OverviewFlightPhaseValue = flightRow.First;
             OverviewFlightLegValue = flightRow.Second;
             OverviewMoneyValue = flightRow.Third;
@@ -1236,7 +1409,7 @@ namespace MaydayHostControl
         private static void RefreshOverviewMetrics()
         {
             NextOverviewRefreshTime = Time.unscaledTime + 0.5f;
-            var state = Il2CppMayday.GameState.Instance;
+            var state = Mayday.GameState.Instance;
             var configuredLimit = PlayerLimit?.Value ?? 0;
             var lobbyLimit = -1;
             var lobbyAvailable = false;
@@ -1244,7 +1417,7 @@ namespace MaydayHostControl
             try
             {
                 lobbyAvailable = LobbyService != null && LobbyService.InLobby && LobbyService.Lobby.IsValid();
-                if (lobbyAvailable) lobbyLimit = Il2CppSteamworks.SteamMatchmaking.GetLobbyMemberLimit(LobbyService.Lobby);
+                if (lobbyAvailable) lobbyLimit = Steamworks.SteamMatchmaking.GetLobbyMemberLimit(LobbyService.Lobby);
             }
             catch (Exception e)
             {
@@ -1255,7 +1428,7 @@ namespace MaydayHostControl
             var managerLimit = manager != null ? manager.maxConnections : -1;
             var networkLimit = NetworkServer.maxConnections;
 
-            if (OverviewOnlineValue != null) OverviewOnlineValue.text = Online.Count.ToString();
+            if (OverviewOnlineValue != null) OverviewOnlineValue.text = Online.Count(x => x.Value != null && x.Value.SteamId != 0).ToString();
             if (OverviewCapacityValue != null) OverviewCapacityValue.text = configuredLimit.ToString();
             if (OverviewCapacityDetail != null)
             {
@@ -1323,49 +1496,97 @@ namespace MaydayHostControl
         private static string CurrentVisibility => PanelOpenedForDefaults
             ? (DefaultRoomVisibility?.Value ?? "FriendsOnly")
             : (LobbyService != null ? LobbyService.Visibility.ToString() : "FriendsOnly");
-        private static bool HasPendingRoomChanges
-        {
-            get
-            {
-                var hasValidCapacity = int.TryParse(PendingCapacityText, out var pendingCapacity) && pendingCapacity >= 1 && pendingCapacity <= 250;
-                return SanitizeRoomName(GuiRoomNameInput) != (RoomName?.Value ?? string.Empty) ||
-                       !hasValidCapacity || pendingCapacity != (PlayerLimit?.Value ?? 6) ||
-                       RoomJoinablePending != CurrentJoinAllowed ||
-                       (!PanelOpenedForDefaults && LastJoinableSetKnown && RoomJoinablePending != LastJoinableSet) ||
-                       (!string.IsNullOrEmpty(RoomVisibilityPending) && RoomVisibilityPending != CurrentVisibility);
-            }
-        }
 
+        // 房间页不再“失焦即存”：输入过程中只同步 pending，是否生效由左下角「保存并应用」决定。
         private static void RefreshFocusedRoomInputs()
         {
             if (!GuiVisible || GuiTab != 2) return;
-            var changed = false;
-            if (RoomNameInputField != null && RoomNameInputField.isFocused && GuiRoomNameInput != RoomNameInputField.text)
-            {
-                GuiRoomNameInput = RoomNameInputField.text;
-                changed = true;
-            }
+            if (RoomNameInputField != null && RoomNameInputField.isFocused)
+                GuiRoomNameInput = RoomNameInputField.text ?? string.Empty;
             if (CapacityInputField != null && CapacityInputField.isFocused)
-            {
-                var value = new string((CapacityInputField.text ?? string.Empty).Where(char.IsDigit).Take(3).ToArray());
-                if (PendingCapacityText != value)
-                {
-                    PendingCapacityText = value;
-                    changed = true;
-                }
-            }
-            if (changed) UpdateRoomSaveButtons();
+                PendingCapacityText = Digits3(CapacityInputField.text);
+            if (RoomPasswordField != null && RoomPasswordField.isFocused)
+                RoomPasswordDraft = RoomPasswordField.text ?? string.Empty;
+            if (MoneyInputField != null && MoneyInputField.isFocused)
+                PendingMoneyText = Digits(MoneyInputField.text, 10);
+            if (MilesInputField != null && MilesInputField.isFocused)
+                PendingMilesText = Digits(MilesInputField.text, 9);
         }
 
-        private static void RefreshGrantSearchInput()
+        private static bool HasPendingRoomEdits()
         {
-            if (!GuiVisible || GuiTab != 3 || GrantItemSearchInputField == null || !GrantItemSearchInputField.isFocused) return;
-            var value = GrantItemSearchInputField.text ?? string.Empty;
-            if (GrantItemSearchText != value)
+            if (!RoomPendingActive) return false;
+            if (SanitizeRoomName(GuiRoomNameInput) != RoomBaselineName) return true;
+            if (Digits3(PendingCapacityText) != Digits3(RoomBaselineCapacity)) return true;
+            if (!string.Equals(RoomVisibilityPending, RoomBaselineVisibility, StringComparison.Ordinal)) return true;
+            if (RoomJoinablePending != RoomBaselineJoinable) return true;
+            if (RoomPaintPending != RoomBaselinePaint) return true;
+            if (!string.Equals(RoomPasswordDraft ?? string.Empty, RoomBaselinePassword ?? string.Empty, StringComparison.Ordinal)) return true;
+            if (!string.IsNullOrEmpty(RoomBaselineMoney) &&
+                !string.Equals(Digits(PendingMoneyText, 10), RoomBaselineMoney, StringComparison.Ordinal)) return true;
+            if (!string.IsNullOrEmpty(RoomBaselineMiles) &&
+                !string.Equals(Digits(PendingMilesText, 9), RoomBaselineMiles, StringComparison.Ordinal)) return true;
+            return false;
+        }
+
+        private static void RefreshRoomSaveButton()
+        {
+            if (SaveRoomChangesButton == null) return;
+            var visible = GuiVisible && GuiTab == 2 && HasPendingRoomEdits();
+            if (SaveRoomChangesButton.gameObject.activeSelf != visible)
+                SaveRoomChangesButton.gameObject.SetActive(visible);
+        }
+
+        // 把 pending 的每一项按需提交；返回第一条非空结果给通知条。
+        private static string SaveRoomChanges()
+        {
+            var result = string.Empty;
+            if (SanitizeRoomName(GuiRoomNameInput) != RoomBaselineName) result = ApplyRoomName();
+            if (Digits3(PendingCapacityText) != Digits3(RoomBaselineCapacity))
             {
-                GrantItemSearchText = value;
-                RebuildContent();
+                var capacityResult = ApplyCapacity();
+                if (!string.IsNullOrEmpty(capacityResult)) result = capacityResult;
             }
+            if (!string.Equals(RoomVisibilityPending, RoomBaselineVisibility, StringComparison.Ordinal))
+            {
+                var index = Array.IndexOf(RoomVisibilityValues, RoomVisibilityPending);
+                if (index >= 0)
+                {
+                    var visibilityResult = ApplyVisibility(index);
+                    if (!string.IsNullOrEmpty(visibilityResult)) result = visibilityResult;
+                }
+            }
+            if (RoomJoinablePending != RoomBaselineJoinable)
+            {
+                var joinResult = ApplyJoinable(RoomJoinablePending);
+                if (!string.IsNullOrEmpty(joinResult)) result = joinResult;
+            }
+            if (RoomPaintPending != RoomBaselinePaint)
+            {
+                var paintResult = ApplyPaintAll(RoomPaintPending);
+                if (!string.IsNullOrEmpty(paintResult)) result = paintResult;
+            }
+            if (!string.Equals(RoomPasswordDraft ?? string.Empty, RoomBaselinePassword ?? string.Empty, StringComparison.Ordinal))
+            {
+                var passwordResult = ApplyRoomPassword(RoomPasswordDraft);
+                if (!string.IsNullOrEmpty(passwordResult)) result = passwordResult;
+            }
+            if (!string.IsNullOrEmpty(RoomBaselineMoney) &&
+                !string.Equals(Digits(PendingMoneyText, 10), RoomBaselineMoney, StringComparison.Ordinal))
+            {
+                var moneyResult = ApplyMoneyText();
+                if (!string.IsNullOrEmpty(moneyResult)) result = moneyResult;
+            }
+            if (!string.IsNullOrEmpty(RoomBaselineMiles) &&
+                !string.Equals(Digits(PendingMilesText, 9), RoomBaselineMiles, StringComparison.Ordinal))
+            {
+                var milesResult = ApplyMilesText();
+                if (!string.IsNullOrEmpty(milesResult)) result = milesResult;
+            }
+
+            RoomPendingActive = false;
+            LogEvent("room-save", "pendingCleared=true result=" + (string.IsNullOrEmpty(result) ? "<none>" : "set"));
+            return string.IsNullOrEmpty(result) ? Loc.T("Room settings saved and applied") : result;
         }
 
         private static void HandleBlankPanelClick()
@@ -1384,7 +1605,7 @@ namespace MaydayHostControl
 
             if (!NativeInput.TryGetCursorPosition(out var cursorPosition)) return;
             var pointer = new PointerEventData(eventSystem) { position = cursorPosition };
-            var hits = new Il2CppSystem.Collections.Generic.List<RaycastResult>();
+            var hits = new System.Collections.Generic.List<RaycastResult>();
             eventSystem.RaycastAll(pointer, hits);
             var hitSelectable = false;
             if (hits != null)
@@ -1404,370 +1625,160 @@ namespace MaydayHostControl
             if (nameInput) RoomNameInputField.DeactivateInputField();
             if (capacityInput) CapacityInputField.DeactivateInputField();
             if (eventSystem != null) eventSystem.SetSelectedGameObject(null);
-            UpdateRoomSaveButtons();
-        }
-
-        private static void RefreshRoomJoinableToggleVisual()
-        {
-            if (RoomJoinableToggle == null || RoomJoinableVisualRefreshFrame < 0 || Time.frameCount < RoomJoinableVisualRefreshFrame) return;
-            if (GuiTab != 2 || GuiContent == null || !RoomJoinableToggle.gameObject.activeInHierarchy) return;
-            RoomJoinableVisualRefreshFrame = -1;
-            try
-            {
-                RoomJoinableToggle.SetValue(RoomJoinablePending, true);
-                RoomJoinableToggle.Visual();
-                Canvas.ForceUpdateCanvases();
-                LogEvent("room-joinable-visual-refresh", "on=" + RoomJoinablePending + " frame=" + Time.frameCount);
-            }
-            catch (Exception e)
-            {
-                Log?.LogWarning("[MaydayHostControl] Failed to refresh room joinable toggle: " + e.Message);
-            }
-        }
-
-        private static bool HasPendingMoney
-        {
-            get
-            {
-                var current = Il2CppMayday.GameState.Instance != null ? Il2CppMayday.GameState.Instance.Money : 0;
-                var text = MoneyInputField != null ? MoneyInputField.text : string.Empty;
-                return int.TryParse(text, out var value) && value >= 0 && value != current;
-            }
-        }
-
-        private static void ApplyAllPendingSettings()
-        {
-            var summary = new List<string>();
-            if (HasPendingMoney && int.TryParse(MoneyInputField != null ? MoneyInputField.text : string.Empty, out var money) && money >= 0)
-            {
-                var result = ApplyMoney(money);
-                if (!string.IsNullOrEmpty(result)) summary.Add(result);
-            }
-            if (HasPendingWorldChanges())
-            {
-                var world = ApplyWorldSettings();
-                if (!string.IsNullOrEmpty(world)) summary.Add(world);
-            }
-            if (HasPendingRoomChanges)
-            {
-                SavePendingRoomSettings(false);
-                UpdateRoomSaveButtons();
-                return;
-            }
-            GuiStatus = string.Join(" | ", summary);
-            RebuildContent();
-            UpdateRoomSaveButtons();
-        }
-
-        private static void DiscardPendingRoomChanges()
-        {
-            WorldDiscardPendingChanges();
-            PendingCapacityText = PlayerLimit?.Value.ToString() ?? "6";
-            RoomVisibilityPending = CurrentVisibility;
-            RoomJoinablePending = CurrentJoinAllowed;
-            GuiRoomNameInput = RoomName?.Value ?? string.Empty;
-            UpdateRoomSaveButtons();
-        }
-
-        private static void UpdateRoomSaveButtons()
-        {
-            var visible = GuiVisible && GuiTab == 2 && (HasPendingRoomChanges || HasPendingMoney || HasPendingWorldChanges());
-            if (SaveRoomButton != null) SaveRoomButton.gameObject.SetActive(visible);
-            LayoutFooterButtons();
-        }
-
-        private static void SavePendingRoomSettings(bool closeAfterSave)
-        {
-            if (!int.TryParse(PendingCapacityText, out var capacity) || capacity < 1 || capacity > 250)
-            {
-                GuiStatus = Loc.T("Capacity must be between 1 and 250");
-                return;
-            }
-
-            var pendingName = SanitizeRoomName(GuiRoomNameInput);
-            if (PanelOpenedForDefaults)
-            {
-                if (!CanConfigureNextRoom) { SetGuiVisible(false); return; }
-                if (RoomVisibilityPending != "Private" && RoomVisibilityPending != "FriendsOnly" && RoomVisibilityPending != "Public") return;
-                RoomName.Value = pendingName;
-                PlayerLimit.Value = capacity;
-                DefaultRoomJoinable.Value = RoomJoinablePending;
-                DefaultRoomVisibility.Value = RoomVisibilityPending;
-                RoomDefaultsConfigured.Value = true;
-                Settings.Save();
-                GuiRoomNameInput = pendingName;
-                GuiStatus = Loc.T("Room defaults saved; they will apply when you next host a room.");
-                LogEvent("room-defaults-save", "capacity=" + capacity + " joinable=" + RoomJoinablePending + " visibility=" + RoomVisibilityPending);
-                if (closeAfterSave) SetGuiVisible(false);
-                else RebuildContent();
-                return;
-            }
-            if (!NetworkServer.activeHost) { SetGuiVisible(false); return; }
-            var failures = new System.Collections.Generic.List<string>();
-            if (pendingName != (RoomName?.Value ?? string.Empty))
-            {
-                var result = ApplyRoomName(pendingName);
-                if (result.Contains("失败") || result.Contains("拒絕") || result.Contains("拒绝")) failures.Add(Loc.T("Room name: {0}", Loc.RecoveryMessage(result)));
-                else GuiRoomNameInput = pendingName;
-            }
-            if (capacity != (PlayerLimit?.Value ?? 6))
-            {
-                var result = ApplyRoomCapacity(capacity);
-                if (result.Contains("失败") || result.Contains("未接受") || result.Contains("拒绝")) failures.Add(Loc.T("Capacity: {0}", Loc.RecoveryMessage(result)));
-                else PendingCapacityText = capacity.ToString();
-            }
-            if (RoomJoinablePending != ManualJoinAllowed || (LastJoinableSetKnown && RoomJoinablePending != LastJoinableSet))
-            {
-                var result = ApplyRoomJoinable(RoomJoinablePending);
-                if (result.Contains("失败") || result.Contains("不允许") || result.Contains("没有可修改") || result.Contains("拒绝") || result.Contains("未保存")) failures.Add(Loc.T("Allow joining: {0}", Loc.RecoveryMessage(result)));
-            }
-            if (!string.IsNullOrEmpty(RoomVisibilityPending) && RoomVisibilityPending != CurrentVisibility)
-            {
-                var result = ApplyRoomVisibility(RoomVisibilityPending);
-                if (result.Contains("失败") || result.Contains("没有可修改")) failures.Add(Loc.T("Visibility: {0}", Loc.RecoveryMessage(result)));
-            }
-
-            if (failures.Count > 0)
-            {
-                GuiStatus = Loc.T("Some settings were not applied: {0}", string.Join("; ", failures));
-                LogEvent("room-settings-save-partial", string.Join(" | ", failures));
-                RebuildContent();
-                return;
-            }
-
-            Settings.Save();
-            PendingCapacityText = (PlayerLimit?.Value ?? 6).ToString();
-            RoomVisibilityPending = CurrentVisibility;
-            RoomJoinablePending = ManualJoinAllowed;
-            GuiStatus = Loc.T("Room settings saved and applied");
-            LogEvent("room-settings-save", "closeAfterSave=" + closeAfterSave + " capacity=" + PendingCapacityText + " joinable=" + ManualJoinAllowed + " visibility=" + RoomVisibilityPending);
-            if (closeAfterSave) SetGuiVisible(false);
-            else RebuildContent();
-        }
-
-        private static void BuildRoom()
-        {
-            var capacityText = PendingCapacityText ?? (PlayerLimit?.Value ?? 6).ToString();
-            var visibilityNames = new[] { Loc.T("Invite only"), Loc.T("Friends only"), Loc.T("Public") };
-            var visibilityValues = new[] { "Private", "FriendsOnly", "Public" };
-            var visibility = string.IsNullOrEmpty(RoomVisibilityPending)
-                ? CurrentVisibility
-                : RoomVisibilityPending;
-            var visibilityIndex = Array.IndexOf(visibilityValues, visibility);
-            if (visibilityIndex < 0) visibilityIndex = 1;
-
-            NativeSettingsSection(GuiContent, Loc.T(PanelOpenedForDefaults ? "Next room defaults" : "Room settings"));
-            if (PanelOpenedForDefaults && GuiStatus == Loc.T("Room defaults saved; they will apply when you next host a room."))
-                NativeDisplayRow(GuiContent, Loc.T("Status"), GuiStatus, true);
-
-            var nameControl = NewNativeSettingRow(GuiContent, "RoomName", Loc.T("Room name"), null, 64f);
-            RoomNameInputField = UIF.Input(nameControl, "RoomNameInput", GuiRoomNameInput, "", 48,
-                NativeStringAction(value =>
-                {
-                    GuiRoomNameInput = value;
-                    UpdateRoomSaveButtons();
-                }), 360f, 50f);
-
-            var capacityControl = NewNativeSettingRow(GuiContent, "Capacity", Loc.T("Capacity"), Loc.T("Mod range: 1-250; subject to Steam limits"), 64f);
-            CapacityInputField = UIF.Input(capacityControl, "CapacityInput", capacityText, "1-250", 3,
-                NativeStringAction(value =>
-                {
-                    PendingCapacityText = new string((value ?? string.Empty).Where(char.IsDigit).Take(3).ToArray());
-                    UpdateRoomSaveButtons();
-                }), 160f, 50f);
-
-            var joinControl = NewNativeSettingRow(GuiContent, "Joinable", Loc.T("Allow joining"), RoomJoinablePending ? Loc.T("Open (unsaved)") : Loc.T("Closed (unsaved)"), 64f);
-            var joinableToggle = UIF.Toggle(joinControl, "JoinableToggle", RoomJoinablePending,
-                NativeBoolAction(value =>
-                {
-                    RoomJoinablePending = value;
-                    UpdateRoomSaveButtons();
-                }));
-            // UIF.Toggle may build with the correct value before its visual Awake/update pass; force the native state now.
-            joinableToggle.SetValue(RoomJoinablePending, true);
-            joinableToggle.Visual();
-            RoomJoinableToggle = joinableToggle;
-            RoomJoinableVisualRefreshFrame = Time.frameCount + 1;
-
-            var visibilityControl = NewNativeSettingRow(GuiContent, "Visibility", Loc.T("Room visibility"), null, 64f);
-            var visibilitySelector = UIF.Selector(visibilityControl, "RoomVisibility", new Il2CppStringArray(visibilityNames), visibilityIndex,
-                NativeIntAction(index =>
-                {
-                    // Compare against the live pending value, not the snapshot taken when this row was built.
-                    // Otherwise selecting another option and returning to the original one leaves a stale pending value.
-                    var pendingVisibility = RoomVisibilityPending ?? visibility;
-                    if (index < 0 || index >= visibilityValues.Length || visibilityValues[index] == pendingVisibility) return;
-                    RoomVisibilityPending = visibilityValues[index];
-                    UpdateRoomSaveButtons();
-                }), 200f);
-            FitSelectorWidth(visibilitySelector, visibilityNames, 180f, 360f);
-
-
-            if (NetworkServer.activeHost && !PanelOpenedForDefaults)
-            {
-                NativeSettingsSection(GuiContent, Loc.T("Additional settings"));
-                var state = Il2CppMayday.GameState.Instance;
-                var currentMoney = state != null ? state.Money : 0;
-                var moneyControl = NewNativeSettingRow(GuiContent, "Money", Loc.T("Set game money"),
-                    Loc.T("Current money: {0}", currentMoney), 68f);
-                MoneyInputField = UIF.Input(moneyControl, "MoneyInput", currentMoney.ToString(), "0", 10,
-                    NativeStringAction(value =>
-                    {
-                        var digits = new string((value ?? string.Empty).Where(char.IsDigit).Take(10).ToArray());
-                        if (MoneyInputField != null && MoneyInputField.text != digits) MoneyInputField.text = digits;
-                        UpdateRoomSaveButtons();
-                    }), 220f, 48f);
-
-            }
-
-            if (NetworkServer.activeHost && !PanelOpenedForDefaults) BuildWorldControlSections();
         }
 
         private const float NativeContentWidth = 1116f;
 
+        private static System.Reflection.MethodInfo _officialRowBase;
+        private static bool OfficialRowBaseProbed;
+        private static bool OfficialRowBaseLogged;
+
+        // Row is instance-bound to SettingsScreen's tip state; RowBase is the native stateless factory.
+        private static Transform TryOfficialRow(Transform parent, string label, string description, float height)
+        {
+            if (!OfficialRowBaseProbed)
+            {
+                OfficialRowBaseProbed = true;
+                _officialRowBase = AccessTools.Method(typeof(SettingsScreen), "RowBase", new[] {
+                    typeof(Transform), typeof(string), typeof(float), typeof(string),
+                    typeof(RectTransform).MakeByRefType(), typeof(RectTransform).MakeByRefType(), typeof(GlyphId?) });
+            }
+            if (_officialRowBase == null) return null;
+            var childrenBefore = parent.childCount;
+            try
+            {
+                var args = new object[] { parent, label, height, null, null, null, null };
+                var control = _officialRowBase.Invoke(null, args) as RectTransform;
+                if (control == null) throw new InvalidOperationException("RowBase returned no control");
+                var texts = args[5] as RectTransform;
+                var text = texts != null ? texts.Find("Label")?.GetComponent<UIText>() : null;
+                if (text != null) text.Text = label;
+                if (!OfficialRowBaseLogged)
+                {
+                    OfficialRowBaseLogged = true;
+                    LogEvent("native-ui", "settingsRows=official-RowBase");
+                }
+                return control;
+            }
+            catch (Exception e)
+            {
+                _officialRowBase = null; // Failed private-API probes are not retried for every row/frame.
+                for (var i = parent.childCount - 1; i >= childrenBefore; i--)
+                {
+                    var partial = parent.GetChild(i);
+                    partial.gameObject.SetActive(false);
+                    UnityEngine.Object.Destroy(partial.gameObject);
+                }
+                Log?.LogWarning("[MaydayHostControl] official RowBase unavailable; using public UIF: " + e.Message);
+                return null;
+            }
+        }
+
+        // 官方设置行的控件一律贴右缘：行内容建好后统一把控件容器里的子元素右对齐。
+
         private static Transform NewNativeSettingRow(Transform parent, string name, string label, string description, float height)
         {
-            // Use the game's own option-row factory, including its padding and description spacing.
-            var control = SettingsScreen.Row(parent, label, description, height);
-            var row = control.parent;
-            row.name = "OfficialSettingRow." + name;
+            // SettingsScreen.Row's actual default is 64; preserve the native label/control structure.
+            var control = TryOfficialRow(parent, label, null, 64f);
+            if (control == null)
+            {
+                var row = UIF.Row(parent, "Row", 64f, 18f, UIF.Pad(10, 6, 0, 0));
+                var texts = UIF.Rect("Texts", row);
+                UIF.LE(texts.gameObject, 0f, 64f, 1f);
+                UIF.HLayout(texts.gameObject, 10f, null, TextAnchor.MiddleLeft, true, true, false, false);
+                var title = UIF.Text(texts, "Label", label, 26f, UITheme.Ink);
+                title.Ellipsis();
+                UIF.LE(title.gameObject, -1f, 34f);
+                var fill = UIF.Rect("Fill", texts);
+                UIF.LE(fill.gameObject, 0f, 1f, 1f);
+                var slot = UIF.Rect("Control", row);
+                UIF.HLayout(slot.gameObject, 10f, null, TextAnchor.MiddleRight, true, true, false, false);
+                UIF.LE(slot.gameObject, 440f, 56f);
+                control = slot;
+            }
+            control.parent.name = "OfficialSettingRow." + name;
             control.name = "OfficialControl";
+            // Keep Mod descriptions without attaching them to the game's private tipList/buildPage state.
+            if (!string.IsNullOrEmpty(description))
+            {
+                var note = UIF.Text(parent, "NativeDescription." + name, description, UITheme.SizeSmall,
+                    UITheme.InkSoft, TextAlignmentOptions.TopLeft, false, true);
+                UIF.LE(note.gameObject, -1f, -1f, 1f);
+            }
             return control;
         }
 
         private static void FitSelectorWidth(UISelector selector, string[] options, float minWidth, float maxWidth, float padding = 96f)
         {
-            if (selector == null || options == null || options.Length == 0) return;
-            try
-            {
-                var text = selector.ValueLabel != null ? selector.ValueLabel.GetComponent<TMP_Text>() : null;
-                var widest = 0f;
-                for (var i = 0; i < options.Length; i++)
-                {
-                    var option = options[i];
-                    if (string.IsNullOrEmpty(option)) continue;
-                    var width = text != null
-                        ? text.GetPreferredValues(option, float.PositiveInfinity, float.PositiveInfinity).x
-                        : option.Length * 14f;
-                    widest = Mathf.Max(widest, width);
-                }
-                var finalWidth = Mathf.Clamp(widest + padding, minWidth, maxWidth);
-                var rect = selector.GetComponent<RectTransform>();
-                if (rect != null) rect.sizeDelta = new Vector2(finalWidth, rect.sizeDelta.y);
-                var layout = selector.GetComponent<LayoutElement>();
-                if (layout != null)
-                {
-                    layout.minWidth = finalWidth;
-                    layout.preferredWidth = finalWidth;
-                    layout.flexibleWidth = 0f;
-                }
-            }
-            catch { }
+            // UIF.Selector owns its label/arrow sizing; keep the factory's native width and typography.
         }
 
+        // 官方 SettingsScreen.KeyButton 的等价构造：Secondary 按钮 240×50、标签 AutoSize(17)、
+        // 内部用官方 UIF.KeyCap 画键帽（未处于捕获状态时显示当前按键）。
+        private static UIButton KeybindButton(Transform slot, string name, string keyName, bool capturing, Action onClick)
+        {
+            var button = UIF.Button(slot, name, capturing ? Loc.T("Waiting for key…") : string.Empty,
+                NativeAction(onClick), ButtonStyle.Secondary, 240f, 50f, new GlyphId?(), 25f, -1f);
+            UIF.LE(button.gameObject, 240f, 50f, 0f, 0f, 240f, 50f);
+            if (button.Label != null) button.Label.AutoSize(17f);
+            if (capturing || string.IsNullOrEmpty(keyName)) return button;
+            UIF.KeyCap(button.transform, "Cap", keyName, 18f, out var capRoot, false);
+            if (capRoot != null) UIF.At(capRoot, UIF.Center, Vector2.zero, new Vector2(56f, 30f));
+            return button;
+        }
         private static void StyleOfficialKeybindButton(UIButton button)
         {
             if (button == null) return;
-            SetPlayerActionColors(button, UITheme.Navy, Color.white);
-            button.bgHover = UITheme.Teal;
-            button.fgHover = Color.white;
-            button.fgSelected = Color.white;
-            button.bgSelected = UITheme.Teal;
-            button.bgPress = UITheme.TealDk;
-            button.bgDisabled = UITheme.Navy;
-            button.fgDisabled = Color.white;
-            var label = button.GetComponentInChildren<TMP_Text>();
-            if (label != null)
-            {
-                label.fontStyle = FontStyles.Bold;
-                label.enableAutoSizing = false;
-                label.fontSize = UITheme.SizeSmall * 0.95f;
-                label.color = Color.white;
-            }
-            if (button.Ring != null) button.Ring.enabled = true;
+            UIF.Recolor(button, ButtonStyle.Secondary);
         }
-        private static void RefreshFreeLookInvertToggleVisual()
+        private static void RefreshSettingsToggleVisuals()
         {
-            if (CameraFlyControlsToggle != null && CameraFlyControlsRefreshFrame >= 0 && Time.frameCount >= CameraFlyControlsRefreshFrame && GuiVisible)             {                 CameraFlyControlsRefreshFrame = -1;                 try                 {                     CameraFlyControlsToggle.SetValue(CameraFlyPlayerControls != null && CameraFlyPlayerControls.Value, true);                     CameraFlyControlsToggle.Visual();                 }                 catch { }             }
+            if (CameraFlyControlsToggle != null && CameraFlyControlsRefreshFrame >= 0 && Time.frameCount >= CameraFlyControlsRefreshFrame && GuiVisible)
+            {
+                CameraFlyControlsRefreshFrame = -1;
+                try
+                {
+                    CameraFlyControlsToggle.SetValue(CameraFlyPlayerControls != null && CameraFlyPlayerControls.Value, true);
+                    ToggleVisual(CameraFlyControlsToggle);
+                }
+                catch { }
+            }
             if (ForceAutopilotToggle != null && ForceAutopilotRefreshFrame >= 0 && Time.frameCount >= ForceAutopilotRefreshFrame && GuiVisible)
             {
                 ForceAutopilotRefreshFrame = -1;
                 try
                 {
                     ForceAutopilotToggle.SetValue(ForceAutopilot != null && ForceAutopilot.Value, true);
-                    ForceAutopilotToggle.Visual();
+                    ToggleVisual(ForceAutopilotToggle);
                 }
                 catch { }
             }
-            if (FreeLookInvertToggle == null || FreeLookInvertRefreshFrame < 0 || Time.frameCount < FreeLookInvertRefreshFrame || !GuiVisible) return;
-            FreeLookInvertRefreshFrame = -1;
-            try
-            {
-                FreeLookInvertToggle.SetValue(ThirdPersonFreeLookInvertY != null && ThirdPersonFreeLookInvertY.Value, true);
-                FreeLookInvertToggle.Visual();
-            }
-            catch { }
         }
 
         private static void NativeSettingsSection(Transform parent, string title)
         {
+            // 与官方 SettingsScreen.Section 的无提示分支逐条一致（按当前游戏 IL 复刻）：
+            // Spacer(10) + UIF.KText 21pt 标题（TealDk、BottomLeft、Upper、字距 6）+ 34 高；官方没有分隔线。
             var first = parent.childCount;
-            SettingsScreen.Section(parent, title);
-            // Mark official section nodes so generic content measurement cannot erase native spacing.
-            for (var i = first; i < parent.childCount; i++)
-                parent.GetChild(i).name = "NativeSection." + i;
+            UIF.Spacer(parent, 10f);
+            var text = UIF.KText(parent, "Section", title, UITheme.SizeSmall, UITheme.TealDk,
+                TextAlignmentOptions.BottomLeft, true, false);
+            text.Upper = true;
+            text.Tmp.characterSpacing = 6f;
+            UIF.LE(text.gameObject, -1f, 34f);
+            // 小标题下方的分割线：把每个分区隔开（官方设置页没有，这里按你的要求还原）。
+            UIF.Divider(parent, new Color(0.14f, 0.2f, 0.33f, 0.1f), 2f);
+            for (var i = first; i < parent.childCount; i++) parent.GetChild(i).name = "NativeSection." + i;
         }
 
-        private static void BuildSaves()
-        {
-            var checkpoints = ListCheckpoints().ToArray();
-            const int pageSize = 4;
-            var pageCount = Math.Max(1, (checkpoints.Length + pageSize - 1) / pageSize);
-            GuiSavePage = Math.Max(0, Math.Min(GuiSavePage, pageCount - 1));
-            NativeSettingsSection(GuiContent, Loc.T("Flight saves"));
-            var header = NewNativeSettingRow(GuiContent, "SaveHeader", Loc.T("Checkpoints {0} · {1}/{2}", checkpoints.Length, GuiSavePage + 1, pageCount),
-                Loc.T("Restore precisely on the ground; in-flight saves return safely to the departure airport."), 64f);
-            NativeButton(header, "NewSave", Loc.T("Create save"), ButtonStyle.Primary, 160f, 42f,
-                () => RunPanelAction(() => SaveCheckpoint(string.Empty)));
-            NativeButton(header, "SavePrev", Loc.T("Previous"), ButtonStyle.Ghost, 104f, 40f,
-                () => { GuiSavePage = Math.Max(0, GuiSavePage - 1); RebuildContent(); });
-            NativeButton(header, "SaveNext", Loc.T("Next"), ButtonStyle.Ghost, 104f, 40f,
-                () => { GuiSavePage = Math.Min(pageCount - 1, GuiSavePage + 1); RebuildContent(); });
-
-            var rows = GuiContent;
-            var shown = checkpoints.Skip(GuiSavePage * pageSize).Take(pageSize).ToArray();
-            if (shown.Length == 0) NativeDisplayRow(rows, Loc.T("Saved game"), Loc.T("No flight checkpoints yet."), true);
-            foreach (var checkpoint in shown)
-            {
-                var detail = Loc.T("Leg {0} · {1} · {2} players", checkpoint.leg, checkpoint.airportName, checkpoint.players);
-                if (!checkpoint.compatible) detail = Loc.T("Cannot recover · {0}", Loc.RecoveryMessage(checkpoint.issue));
-                var control = NewNativeSettingRow(rows, "Checkpoint." + checkpoint.id, checkpoint.name, detail, 78f);
-                if (GuiConfirmRecoveryId == checkpoint.id)
-                {
-                    NativeButton(control, "ConfirmRecover" + checkpoint.id, Loc.T("Confirm recovery"), ButtonStyle.Danger, 160f, 40f, () => { GuiConfirmRecoveryId = null; RunPanelAction(() => RecoverCheckpoint(checkpoint.id)); });
-                    NativeButton(control, "CancelRecover" + checkpoint.id, Loc.T("Cancel"), ButtonStyle.Ghost, 96f, 40f, () => { GuiConfirmRecoveryId = null; RebuildContent(); });
-                }
-                else
-                {
-                    if (checkpoint.compatible && !RecoveryPoisoned) NativeButton(control, "Recover" + checkpoint.id, Loc.T("Recover"), ButtonStyle.Secondary, 96f, 40f, () => { GuiConfirmDeleteId = null; GuiConfirmRecoveryId = checkpoint.id; RebuildContent(); });
-                    if (!checkpoint.legacy && GuiConfirmDeleteId == checkpoint.id)
-                    {
-                        NativeButton(control, "ConfirmDelete" + checkpoint.id, Loc.T("Confirm deletion"), ButtonStyle.Danger, 128f, 40f, () => { GuiConfirmDeleteId = null; RunPanelAction(() => Execute("deletecheckpoint " + checkpoint.id)); });
-                        NativeButton(control, "CancelDelete" + checkpoint.id, Loc.T("Cancel"), ButtonStyle.Ghost, 96f, 40f, () => { GuiConfirmDeleteId = null; RebuildContent(); });
-                    }
-                    else if (!checkpoint.legacy) NativeButton(control, "Delete" + checkpoint.id, Loc.T("Delete"), ButtonStyle.Danger, 96f, 40f, () => { GuiConfirmRecoveryId = null; GuiConfirmDeleteId = checkpoint.id; RebuildContent(); });
-                }
-            }
-        }
-
-        private static Il2CppMayday.ItemInfo[] GetGrantableItemInfos()
+        private static Mayday.ItemInfo[] GetGrantableItemInfos()
         {
             try
             {
-                if (!ItemCatalogReady) { Il2CppMayday.ItemCatalog.Build(); ItemCatalogReady = true; }
-                var result = new List<Il2CppMayday.ItemInfo>();
-                var all = Il2CppMayday.ItemCatalog.all;
-                if (all == null) return Array.Empty<Il2CppMayday.ItemInfo>();
+
+                var result = new List<Mayday.ItemInfo>();
+                var all = Mayday.ItemCatalog.All;
+                if (all == null) return Array.Empty<Mayday.ItemInfo>();
                 for (var i = 0; i < all.Count; i++)
                 {
                     var item = all[i];
@@ -1778,22 +1789,22 @@ namespace MaydayHostControl
             catch (Exception e)
             {
                 Log?.LogWarning("[MaydayHostControl] failed to build grant item list: " + e.Message);
-                return Array.Empty<Il2CppMayday.ItemInfo>();
+                return Array.Empty<Mayday.ItemInfo>();
             }
         }
 
-        private static string GetGrantItemDisplayName(Il2CppMayday.ItemInfo item)
+        private static string GetGrantItemDisplayName(Mayday.ItemInfo item)
         {
             return item == null || string.IsNullOrWhiteSpace(item.DisplayName) ? (item?.id ?? string.Empty) : item.DisplayName;
         }
 
-        private static string GetGrantItemDisplayName(Il2CppMayday.ItemInfo[] items, string id)
+        private static string GetGrantItemDisplayName(Mayday.ItemInfo[] items, string id)
         {
             var item = items?.FirstOrDefault(x => x != null && x.id == id);
             return GetGrantItemDisplayName(item);
         }
 
-        private static bool MatchesGrantItemSearch(Il2CppMayday.ItemInfo item, string search)
+        private static bool MatchesGrantItemSearch(Mayday.ItemInfo item, string search)
         {
             if (item == null) return false;
             if (string.IsNullOrWhiteSpace(search)) return true;
@@ -1803,11 +1814,567 @@ namespace MaydayHostControl
                    item.category.ToString().IndexOf(value, StringComparison.OrdinalIgnoreCase) >= 0;
         }
 
+        // 房间页：行、输入框、选择器、开关全部走官方工厂（SettingsScreen.RowBase + UIF.*），
+        // 房间名/容量/可见性/允许加入/涂装/密码统一走 Steam 大厅与官方 LobbySetup 接口。
+        private static readonly string[] RoomVisibilityValues = { "Private", "FriendsOnly", "Public" };
+
+        private static bool InLiveLobby => LobbyService != null && LobbyService.InLobby && LobbyService.Lobby.IsValid();
+
+        private static bool CurrentPaintAllowed => InLiveLobby ? Mayday.LobbySetup.PaintAll : Mayday.LobbySetup.DraftPaintAll;
+
+        // 建房页 / 房间页共用的名字源：
+        // - 建房前（配置页）：取官方 LobbySetup 的待用草稿名，改了就回写，保证"模组里输入 = 建房时用的"；
+        // - 房内：取大厅当前名，改了就写到 Steam 大厅（ApplyRoomName）。
+        private static string SyncDraftRoomName(string current)
+        {
+            var cleaned = SanitizeRoomName(current);
+            if (cleaned.Length == 0) return string.Empty;
+            try
+            {
+                // 官方建房用 LobbySetup.ArmedLobbyName()，没配置时回落到 DefaultName()。
+                // 这里把模组输入的名字写进草稿，建房时就会用它。
+                var draft = Mayday.LobbySetup.DraftName;
+                if (!string.Equals(draft, cleaned, StringComparison.Ordinal))
+                    Mayday.LobbySetup.SetDraftName(cleaned);
+            }
+            catch (Exception e) { LogEvent("room-name-draft-error", e.Message); }
+            return cleaned;
+        }
+
+        // 反方向：建房流程里游戏自己改了名字（或用了 DefaultName），把它同步回模组输入框。
+        // 节流：每秒检查一次足够，每帧调 Steam API 会明显拖慢。
+        private static float NextRoomNamePullAt;
+
+        private static void PullRoomNameFromLobby()
+        {
+            if (Time.unscaledTime < NextRoomNamePullAt) return;
+            NextRoomNamePullAt = Time.unscaledTime + 1f;
+            try
+            {
+                var live = InLiveLobby ? LobbyService.LobbyName : null;
+                if (!string.IsNullOrWhiteSpace(live) && RoomName != null && !string.Equals(RoomName.Value, live, StringComparison.Ordinal))
+                {
+                    RoomName.Value = live;
+                    Settings.Save();
+                    LogEvent("room-name-pulled", "length=" + live.Length);
+                }
+            }
+            catch (Exception e) { LogEvent("room-name-pull-error", e.Message); }
+        }
+
+        private static string CurrentRoomNameHint()
+        {
+            try
+            {
+                if (InLiveLobby && !string.IsNullOrWhiteSpace(LobbyService.LobbyName)) return LobbyService.LobbyName;
+            }
+            catch { }
+            try
+            {
+                var fallback = Mayday.LobbySetup.DefaultName();
+                if (!string.IsNullOrWhiteSpace(fallback)) return fallback;
+            }
+            catch { }
+            return string.Empty;
+        }
+
+        private static string Digits3(string value) => new string((value ?? string.Empty).Where(char.IsDigit).Take(3).ToArray());
+
+        private static string VisibilityTokenOf(string value)
+        {
+            if (string.Equals(value, "Public", StringComparison.OrdinalIgnoreCase)) return "public";
+            if (string.Equals(value, "Private", StringComparison.OrdinalIgnoreCase)) return "private";
+            return "friends";
+        }
+
+        private static void BuildRoom()
+        {
+            NativeSettingsSection(GuiContent, Loc.T(PanelOpenedForDefaults ? "Next room defaults" : "Room settings"));
+
+            // 进入页面时记录一份“已生效”快照；之后所有改动只落在 pending 变量里，
+            // 由左下角的「保存并应用」统一提交（不再失焦即存）。
+            if (!RoomPendingActive)
+            {
+                RoomBaselineName = RoomName?.Value ?? string.Empty;
+                RoomBaselineCapacity = (PlayerLimit?.Value ?? 6).ToString();
+                RoomBaselineVisibility = CurrentVisibility;
+                RoomBaselineJoinable = CurrentJoinAllowed;
+                RoomBaselinePaint = CurrentPaintAllowed;
+                RoomBaselinePassword = Mayday.LobbySetup.DraftPassword ?? string.Empty;
+                var moneyState = Mayday.GameState.Instance;
+                RoomBaselineMoney = moneyState != null ? moneyState.Money.ToString() : string.Empty;
+                RoomBaselineMiles = NetworkServer.activeHost && !PanelOpenedForDefaults ? SafeMiles().ToString() : string.Empty;
+                GuiRoomNameInput = RoomBaselineName;
+                PendingCapacityText = RoomBaselineCapacity;
+                RoomVisibilityPending = RoomBaselineVisibility;
+                RoomJoinablePending = RoomBaselineJoinable;
+                RoomPaintPending = RoomBaselinePaint;
+                RoomPasswordDraft = RoomBaselinePassword;
+                PendingMoneyText = RoomBaselineMoney;
+                PendingMilesText = RoomBaselineMiles;
+                RoomPendingActive = true;
+            }
+
+            // 房间名称：官方 UIF.Input（带官方焦点环与输入动效）；留空时灰色占位显示当前房间名。
+            var nameRow = NewNativeSettingRow(GuiContent, "RoomName", Loc.T("Room name"), null, 64f);
+            RoomNameInputField = UIF.Input(nameRow, "RoomNameInput", GuiRoomNameInput ?? string.Empty,
+                CurrentRoomNameHint(), 32, // 与官方 LobbySetup.CleanName 的名称上限一致
+                NativeStringAction(value => { GuiRoomNameInput = value ?? string.Empty; RefreshRoomSaveButton(); }), 420f, 52f);
+            RoomNameInputField.onEndEdit.AddListener(value => { GuiRoomNameInput = value ?? string.Empty; RefreshRoomSaveButton(); });
+
+            var capacityRow = NewNativeSettingRow(GuiContent, "RoomCapacity", Loc.T("Capacity"), null, 64f);
+            CapacityInputField = UIF.Input(capacityRow, "RoomCapacityInput", PendingCapacityText ?? PlayerLimit.Value.ToString(),
+                "1-250", 3, NativeStringAction(value => { PendingCapacityText = Digits3(value); RefreshRoomSaveButton(); }), 120f, 52f);
+            CapacityInputField.contentType = TMP_InputField.ContentType.IntegerNumber;
+            CapacityInputField.onEndEdit.AddListener(value => { PendingCapacityText = Digits3(value); RefreshRoomSaveButton(); });
+
+            // 房间可见性：官方 UISelector，与官方设置页的三选一控件完全一致。
+            var visibilityRow = NewNativeSettingRow(GuiContent, "RoomVisibility", Loc.T("Room visibility"), null, 64f);
+            var visibilityIndex = Array.IndexOf(RoomVisibilityValues, CurrentVisibility);
+            RoomVisibilitySelector = UIF.Selector(visibilityRow, "RoomVisibilitySelector",
+                new[] { Loc.T("Invite only"), Loc.T("Friends only"), Loc.T("Public") },
+                visibilityIndex < 0 ? 1 : visibilityIndex,
+                NativeIntAction(index =>
+                {
+                    if (index >= 0 && index < RoomVisibilityValues.Length) RoomVisibilityPending = RoomVisibilityValues[index];
+                    RefreshRoomSaveButton();
+                }), 420f);
+
+            var joinControl = NewNativeSettingRow(GuiContent, "RoomJoinable", Loc.T("Allow joining"), null, 64f);
+            RoomJoinableToggle = UIF.Toggle(joinControl, "RoomJoinableToggle", RoomJoinablePending,
+                NativeBoolAction(value => { RoomJoinablePending = value; RefreshRoomSaveButton(); }));
+            RoomJoinableToggle.SetValue(RoomJoinablePending, true);
+
+            var paintControl = NewNativeSettingRow(GuiContent, "RoomPaintAll", Loc.T("Everyone can paint the plane"), null, 64f);
+            RoomPaintToggle = UIF.Toggle(paintControl, "RoomPaintToggle", RoomPaintPending,
+                NativeBoolAction(value => { RoomPaintPending = value; RefreshRoomSaveButton(); }));
+            RoomPaintToggle.SetValue(RoomPaintPending, true);
+            ToggleVisual(RoomPaintToggle);
+
+            // 房间密码：官方密码框写法（contentType/inputType = Password）+ 官方眼睛图标按钮切换明文。
+            var passwordControl = NewNativeSettingRow(GuiContent, "RoomPassword", Loc.T("Room password"), null, 64f);
+            var passwordGroup = UIF.Rect("PasswordGroup", passwordControl);
+            UIF.HLayout(passwordGroup.gameObject, 8f, null, TextAnchor.MiddleRight, true, true, false, false);
+            UIF.LE(passwordGroup.gameObject, 440f, 56f);
+            RoomPasswordDraft = Mayday.LobbySetup.DraftPassword ?? string.Empty;
+            RoomPasswordField = UIF.Input(passwordGroup, "RoomPasswordInput", RoomPasswordDraft, "lobby.pass_ph",
+                24, // 与官方 LobbySetup.ClampPass 的密码上限一致
+                NativeStringAction(value => { RoomPasswordDraft = value ?? string.Empty; RefreshRoomSaveButton(); }), 356f, 52f);
+            RoomPasswordField.contentType = TMP_InputField.ContentType.Password;
+            RoomPasswordField.inputType = TMP_InputField.InputType.Password;
+            RoomPasswordField.onEndEdit.AddListener(value => { RoomPasswordDraft = value ?? string.Empty; RefreshRoomSaveButton(); });
+            RoomPasswordEyeButton = UIF.IconButton(passwordGroup, "RoomPasswordEye", Mayday.UI.GlyphId.Eye,
+                NativeAction(ToggleRoomPasswordShown), ButtonStyle.Secondary, 52f);
+            ApplyRoomPasswordMask(false);
+
+            // 经济：房主在房间内可直接改金钱（走官方 ServerAddMoney + 账本 key，SyncVar 自动同步给客户端）。
+            if (NetworkServer.activeHost && !PanelOpenedForDefaults)
+            {
+                // 游戏性分区：先放一个空标题占位，具体选项以后再往里加。
+                NativeSettingsSection(GuiContent, Loc.T("Gameplay"));
+
+                NativeSettingsSection(GuiContent, Loc.T("Money"));
+                if (!RoomPendingActive && Mayday.GameState.Instance != null)
+                    PendingMoneyText = Mayday.GameState.Instance.Money.ToString();
+                var moneyRow = NewNativeSettingRow(GuiContent, "RoomMoney", Loc.T("Set game money"), null, 64f);
+                MoneyInputField = UIF.Input(moneyRow, "RoomMoneyInput", PendingMoneyText, "0", 10,
+                    NativeStringAction(value => { PendingMoneyText = Digits(value, 10); RefreshRoomSaveButton(); }), 180f, 52f);
+                MoneyInputField.contentType = TMP_InputField.ContentType.IntegerNumber;
+                MoneyInputField.onEndEdit.AddListener(value => { PendingMoneyText = Digits(value, 10); RefreshRoomSaveButton(); });
+
+                // 里程（服装里程 Miles）是本地数据，不像金钱那样走 SyncVar：写完立刻存盘并刷新界面。
+                if (!RoomPendingActive)
+                    PendingMilesText = SafeMiles().ToString();
+                var milesRow = NewNativeSettingRow(GuiContent, "RoomMiles", Loc.T("Set miles"), null, 64f);
+                MilesInputField = UIF.Input(milesRow, "RoomMilesInput", PendingMilesText, "0", 9,
+                    NativeStringAction(value => { PendingMilesText = Digits(value, 9); RefreshRoomSaveButton(); }), 180f, 52f);
+                MilesInputField.contentType = TMP_InputField.ContentType.IntegerNumber;
+                MilesInputField.onEndEdit.AddListener(value => { PendingMilesText = Digits(value, 9); RefreshRoomSaveButton(); });
+
+                // 游戏性：三项都直接改服务端自己读的静态/难度值，选中立即生效，不需要点保存。
+                var appetiteRow = NewNativeSettingRow(GuiContent, "RoomAppetite", Loc.T("Passenger appetite"), null, 64f);
+                UIF.Selector(appetiteRow, "RoomAppetiteSelector",
+                    GameplayTuning.PercentLabels,
+                    GameplayTuning.IndexOf(GameplayTuning.AppetiteMul),
+                    NativeIntAction(GameplayTuning.ApplyAppetite), 420f);
+
+                var toiletRow = NewNativeSettingRow(GuiContent, "RoomToilet", Loc.T("Toilet frequency"), null, 64f);
+                UIF.Selector(toiletRow, "RoomToiletSelector",
+                    GameplayTuning.PercentLabels,
+                    GameplayTuning.IndexOf(GameplayTuning.ToiletMul),
+                    NativeIntAction(GameplayTuning.ApplyToilet), 420f);
+
+                var smokerRow = NewNativeSettingRow(GuiContent, "RoomSmoker", Loc.T("Smoker count"), null, 64f);
+                UIF.Selector(smokerRow, "RoomSmokerSelector",
+                    GameplayTuning.PercentLabels,
+                    GameplayTuning.IndexOf(GameplayTuning.SmokerMul),
+                    NativeIntAction(GameplayTuning.ApplySmoker), 420f);
+            }
+
+            // 搜索：调用游戏自己的 Steam 大厅列表接口，看当前有多少房间在列、自己的房间在不在里面。
+            if (!PanelOpenedForDefaults)
+            {
+                NativeSettingsSection(GuiContent, Loc.T("Steam rooms"));
+                var searchRow = NewNativeSettingRow(GuiContent, "LobbySearch", Loc.T("Search Steam rooms"),
+                    Loc.T("Query the same lobby list the game uses, and check whether your room is listed."), 64f);
+                NativeButton(searchRow, "LobbySearchOpen", Loc.T("Open"), ButtonStyle.Secondary, 160f, 48f,
+                    OpenLobbySearchWindow);
+            }
+        }
+
+        // 里程数据可能还没初始化，统一走这里取，异常时回 0。
+        private static int SafeMiles()
+        {
+            try { return Mayday.WardrobeStore.Miles; }
+            catch { return 0; }
+        }
+
+        private static string ApplyMilesText()
+        {
+            if (!int.TryParse(PendingMilesText, out var target) || target < 0)
+                return Loc.T("Miles must be zero or greater");
+            if (target > 999999999) return Loc.T("Miles change is out of range");
+            var before = SafeMiles();
+            if (target == before) return Loc.T("Miles are already {0}", before);
+            try
+            {
+                // 官方入口 WardrobeStore.Add(int,bool) 在正式版是 internal：反射调用。
+                // 内部会改 Data.miles → RaiseChanged → Save（本地存档），所以里程商店会立刻刷新。
+                var add = AccessTools.Method(typeof(Mayday.WardrobeStore), "Add");
+                if (add != null) add.Invoke(null, new object[] { target - before, false });
+                else
+                {
+                    // 兜底：直接写 Data.miles 再重启静态数据，尽量接近官方路径。
+                    var dataField = AccessTools.Field(typeof(Mayday.WardrobeStore), "d");
+                    var data = dataField != null ? dataField.GetValue(null) : null;
+                    var milesField = data != null ? AccessTools.Field(data.GetType(), "miles") : null;
+                    if (milesField == null) return Loc.T("Miles could not be applied");
+                    milesField.SetValue(data, target);
+                    AccessTools.Method(typeof(Mayday.WardrobeStore), "RaiseChanged")?.Invoke(null, null);
+                    AccessTools.Method(typeof(Mayday.WardrobeStore), "Save")?.Invoke(null, null);
+                }
+            }
+            catch (Exception e)
+            {
+                LogEvent("miles-error", e.GetType().Name + ": " + e.Message);
+                return Loc.T("Action failed: {0}", e.Message);
+            }
+            var after = SafeMiles();
+            PendingMilesText = after.ToString();
+            if (MilesInputField != null) MilesInputField.SetTextWithoutNotify(PendingMilesText);
+            LogEvent("miles-adjusted", "before=" + before + " target=" + target + " after=" + after);
+            return after == target
+                ? Loc.T("Miles updated to {0}", after)
+                : Loc.T("Miles update requested; current value is {0}", after);
+        }
+
+        private static string Digits(string value, int max)
+        {
+            return new string((value ?? string.Empty).Where(char.IsDigit).Take(Mathf.Max(1, max)).ToArray());
+        }
+
+        private static string ApplyMoneyText()
+        {
+            if (!NetworkServer.activeHost) return Loc.T("Only the host can change money");
+            var state = Mayday.GameState.Instance;
+            if (state == null) return Loc.T("Only available when hosting a room");
+            if (!int.TryParse(PendingMoneyText, out var target) || target < 0)
+                return Loc.T("Money must be zero or greater");
+            var before = state.Money;
+            var delta = (long)target - before;
+            if (delta == 0) return Loc.T("Money is already {0}", before);
+            if (delta < -2147483648L || delta > 2147483647L) return Loc.T("Money change is out of range");
+            // 直接写同步变量：GeneratedSyncVarSetter 会更新 Money 并触发 MoneyChanged、同步给客户端。
+            // 不走 ServerAddMoney，避免 EconomyRules.ScaleLedger 把管理端设定的金额缩放掉（这就是之前“改了没生效”的原因）。
+            state.NetworkMoney = target;
+            var after = state.Money;
+            LogEvent("money-adjusted", "before=" + before + " target=" + target + " after=" + after + " delta=" + delta);
+            return after == target
+                ? Loc.T("Money updated to {0}", after)
+                : Loc.T("Money update requested; current value is {0}", after);
+        }
+
+        private static void ToggleRoomPasswordShown()
+        {
+            RoomPasswordShown = !RoomPasswordShown;
+            ApplyRoomPasswordMask(true);
+        }
+
+        // 与官方 LobbySetupCard.ApplyMask 相同：切换 contentType/inputType 后强制刷新显示，眼睛按钮带官方 Punch 动效。
+        private static void ApplyRoomPasswordMask(bool flipped)
+        {
+            if (RoomPasswordField == null) return;
+            var contentType = RoomPasswordShown ? TMP_InputField.ContentType.Standard : TMP_InputField.ContentType.Password;
+            if (RoomPasswordField.contentType != contentType)
+            {
+                RoomPasswordField.contentType = contentType;
+                RoomPasswordField.inputType = RoomPasswordShown ? TMP_InputField.InputType.Standard : TMP_InputField.InputType.Password;
+                RoomPasswordField.ForceLabelUpdate();
+            }
+            if (RoomPasswordEyeButton == null) return;
+            RoomPasswordEyeButton.SetSelected(RoomPasswordShown);
+            if (!flipped || RoomPasswordEyeButton.Icon == null) return;
+            try { Mayday.UI.UITween.Punch(RoomPasswordEyeButton.Icon.transform, 0.2f, 0.26f); } catch { }
+        }
+
+        private static string ApplyVisibility(int index)
+        {
+            if (index < 0 || index >= RoomVisibilityValues.Length) return string.Empty;
+            var value = RoomVisibilityValues[index];
+            RoomVisibilityPending = value;
+            if (DefaultRoomVisibility != null) DefaultRoomVisibility.Value = value;
+            if (RoomDefaultsConfigured != null) RoomDefaultsConfigured.Value = true;
+            Settings.Save();
+            if (!InLiveLobby) return Loc.T("Room defaults saved; they will apply when you next host a room.");
+            try
+            {
+                var type = index == 0 ? ELobbyType.k_ELobbyTypePrivate
+                    : index == 1 ? ELobbyType.k_ELobbyTypeFriendsOnly
+                    : ELobbyType.k_ELobbyTypePublic;
+                if (!Steamworks.SteamMatchmaking.SetLobbyType(LobbyService.Lobby, type))
+                    return Loc.T("Room visibility could not be applied");
+                // 与官方 OnLobbyCreated 一样同步 "vis" 大厅数据，并镜像到游戏自身的 Visibility 状态。
+                Steamworks.SteamMatchmaking.SetLobbyData(LobbyService.Lobby, Mayday.Net.SteamLobbyService.KeyVisibility, VisibilityTokenOf(value));
+                var parsed = (Mayday.LobbyVisibility)Enum.Parse(typeof(Mayday.LobbyVisibility), value, true);
+                AccessTools.Field(typeof(Mayday.Net.SteamLobbyService), "<Visibility>k__BackingField")?.SetValue(LobbyService, parsed);
+                SyncRoomLobbyData(LobbyService);
+                LogEvent("room-visibility", "value=" + value + " lobby=" + LobbyService.Lobby.m_SteamID);
+                return Loc.T("Room settings saved and applied");
+            }
+            catch (Exception e)
+            {
+                LogEvent("room-visibility-error", e.Message);
+                return Loc.T("Action failed: {0}", e.Message);
+            }
+        }
+
+        private static string ApplyPaintAll(bool on)
+        {
+            Mayday.LobbySetup.SetDraftPaint(on);
+            if (RoomDefaultsConfigured != null) RoomDefaultsConfigured.Value = true;
+            Settings.Save();
+            var applied = !InLiveLobby || Mayday.LobbySetup.HostSetPaint(on);
+            if (RoomPaintToggle != null)
+            {
+                RoomPaintToggle.SetValue(on, true);
+                ToggleVisual(RoomPaintToggle);
+            }
+            LogEvent("room-paint-all", "on=" + on + " live=" + InLiveLobby + " applied=" + applied);
+            if (!applied) return Loc.T("Paint permission could not be changed");
+            return InLiveLobby
+                ? Loc.T("Room settings saved and applied")
+                : Loc.T("Room defaults saved; they will apply when you next host a room.");
+        }
+
+        private static string ApplyRoomPassword(string raw)
+        {
+            // 官方 ClampPass 负责去控制字符、代理对安全与 24 字上限，同时写入官方“下次开房”草稿。
+            var clamped = Mayday.LobbySetup.SetDraftPassword(raw ?? string.Empty);
+            RoomPasswordDraft = clamped;
+            if (RoomPasswordField != null && RoomPasswordField.text != clamped) RoomPasswordField.SetTextWithoutNotify(clamped);
+            if (!InLiveLobby) return Loc.T("Room defaults saved; they will apply when you next host a room.");
+            try
+            {
+                // 房间密码=房主持有 key 的证明：换成新的 hostSalt/hostKey 后重新发布大厅锁标记。
+                var saltField = AccessTools.Field(typeof(Mayday.LobbySetup), "hostSalt");
+                var keyField = AccessTools.Field(typeof(Mayday.LobbySetup), "hostKey");
+                if (saltField == null || keyField == null) return Loc.T("Room password could not be applied");
+                var salt = clamped.Length == 0 ? null : Mayday.LobbySetup.NewSalt();
+                var key = clamped.Length == 0 ? null : Mayday.LobbySetup.DeriveKey(clamped, salt);
+                saltField.SetValue(null, salt);
+                keyField.SetValue(null, key);
+                LobbyService.PublishPass();
+                LogEvent("room-password", "set=" + (clamped.Length > 0) + " lobby=" + LobbyService.Lobby.m_SteamID);
+                return Loc.T("Room settings saved and applied");
+            }
+            catch (Exception e)
+            {
+                LogEvent("room-password-error", e.Message);
+                return Loc.T("Action failed: {0}", e.Message);
+            }
+        }
+
+        // 当前大厅上"上一次成功推送出去"的房间名。用来判断是否真的需要重推。
+        private static string RoomNameApplied;
+
+        // 改名/改可见性/改开放后统一重推大厅数据：Steam 的搜索列表走异步缓存，
+        // 只改本地字段不重推会出现"改名不实时 / 别人搜不到"。
+        // 关键：搜索端用的过滤器是 game + ver + SlotsAvailable + Distance，
+        // 所以 game/ver 必须和"搜索者看到的"完全一致，否则整个大厅不会出现在列表里。
+        private static void SyncRoomLobbyData(Mayday.Net.SteamLobbyService service)
+        {
+            if (service == null) return;
+            try
+            {
+                var lobby = service.Lobby;
+                if (!lobby.IsValid()) return;
+
+                // ① game：搜索端用 AddRequestLobbyListStringFilter("game","maydayairways")
+                Steamworks.SteamMatchmaking.SetLobbyData(lobby, Mayday.Net.SteamLobbyService.KeyGame, Mayday.Net.SteamLobbyService.GameTag);
+                // ② ver：搜索端用当前游戏版本过滤，必须写当前版本，否则被刷掉
+                Steamworks.SteamMatchmaking.SetLobbyData(lobby, Mayday.Net.SteamLobbyService.KeyVersion, Application.version);
+                // ③ host：官方用 SteamUser.GetSteamID() 写房主账号 ID，必须一致，
+                // 写成 lobby.m_SteamID（大厅 ID）会让客户端找不到房主、连不上。
+                Steamworks.SteamMatchmaking.SetLobbyData(lobby, Mayday.Net.SteamLobbyService.KeyHost, service.HostId.ToString());
+                // ④ phase：官方用 "pre|<token>" 形式，这里沿用当前值（读不到就写 pre|）
+                string phase = null;
+                try
+                {
+                    phase = Steamworks.SteamMatchmaking.GetLobbyData(lobby, Mayday.Net.SteamLobbyService.KeyPhase);
+                }
+                catch { }
+                Steamworks.SteamMatchmaking.SetLobbyData(lobby, Mayday.Net.SteamLobbyService.KeyPhase,
+                    string.IsNullOrEmpty(phase) ? "pre|" : phase);
+                // ⑤ vis：可见性 token 必须与 SetLobbyType 一致
+                Steamworks.SteamMatchmaking.SetLobbyData(lobby, Mayday.Net.SteamLobbyService.KeyVisibility,
+                    VisibilityTokenOf(service.Visibility.ToString()));
+                // ⑥ 名字：有自定义名才写（没名字时保留官方生成的名字）
+                var customName = RoomName != null ? SanitizeRoomName(RoomName.Value) : string.Empty;
+                if (customName.Length > 0)
+                    Steamworks.SteamMatchmaking.SetLobbyData(lobby, Mayday.Net.SteamLobbyService.KeyName, customName);
+
+                Steamworks.SteamMatchmaking.SetLobbyJoinable(lobby, ManualJoinAllowed);
+
+                var verNow = Steamworks.SteamMatchmaking.GetLobbyData(lobby, Mayday.Net.SteamLobbyService.KeyVersion);
+                var gameNow = Steamworks.SteamMatchmaking.GetLobbyData(lobby, Mayday.Net.SteamLobbyService.KeyGame);
+                LogEvent("room-lobby-sync", "name=" + (customName.Length > 0 ? "set" : "<default>")
+                    + " game=" + gameNow + " ver=" + verNow
+                    + " joinable=" + ManualJoinAllowed + " advertise=" + service.Advertise
+                    + " members=" + Steamworks.SteamMatchmaking.GetNumLobbyMembers(lobby)
+                    + " limit=" + Steamworks.SteamMatchmaking.GetLobbyMemberLimit(lobby)
+                    + " visibility=" + service.Visibility);
+            }
+            catch (Exception e) { LogEvent("room-lobby-sync-error", e.Message); }
+        }
+
+        private static string ApplyRoomName()
+        {
+            var cleaned = SanitizeRoomName(GuiRoomNameInput);
+            if (cleaned.Length == 0)
+            {
+                // 留空表示沿用当前房间名（占位文字只是提示），不能把大厅名称清空。
+                GuiRoomNameInput = RoomName?.Value ?? string.Empty;
+                if (RoomNameInputField != null && RoomNameInputField.text != GuiRoomNameInput)
+                    RoomNameInputField.SetTextWithoutNotify(GuiRoomNameInput);
+                return Loc.T("Room settings saved and applied");
+            }
+            GuiRoomNameInput = cleaned;
+            if (string.Equals(cleaned, RoomName?.Value ?? string.Empty, StringComparison.Ordinal) &&
+                string.Equals(cleaned, RoomNameApplied, StringComparison.Ordinal))
+                return Loc.T("Room settings saved and applied");
+            if (RoomNameInputField != null && RoomNameInputField.text != cleaned)
+                RoomNameInputField.SetTextWithoutNotify(cleaned);
+            // 无论有没有开房，都先把名字写进官方建房草稿：这样"下次建房"用的就是这里输入的名字。
+            SyncDraftRoomName(cleaned);
+            var service = LobbyService;
+            if (service == null || !service.InLobby || !service.Lobby.IsValid())
+            {
+                if (RoomName != null) RoomName.Value = cleaned;
+                if (RoomDefaultsConfigured != null) RoomDefaultsConfigured.Value = true;
+                Settings.Save();
+                return Loc.T("Room defaults saved; they will apply when you next host a room.");
+            }
+            try
+            {
+                var setter = AccessTools.PropertySetter(typeof(Mayday.Net.SteamLobbyService), "LobbyName");
+                if (setter == null) return Loc.T("Room name could not be applied");
+                setter.Invoke(service, new object[] { cleaned });
+                var keyField = AccessTools.Field(typeof(Mayday.Net.SteamLobbyService), "KeyName");
+                var key = keyField != null ? keyField.GetValue(service) as string : null;
+                if (string.IsNullOrEmpty(key) || !Steamworks.SteamMatchmaking.SetLobbyData(service.Lobby, key, cleaned))
+                    return Loc.T("Room name could not be applied");
+                if (RoomName != null) RoomName.Value = cleaned;
+                if (RoomDefaultsConfigured != null) RoomDefaultsConfigured.Value = true;
+                Settings.Save();
+                SyncRoomLobbyData(service);
+                LogEvent("room-name", "length=" + cleaned.Length + " lobby=" + service.Lobby.m_SteamID);
+                return Loc.T("Room settings saved and applied");
+            }
+            catch (Exception e)
+            {
+                LogEvent("room-name-error", e.Message);
+                return Loc.T("Action failed: {0}", e.Message);
+            }
+        }
+
+        private static string ApplyCapacity()
+        {
+            if (!int.TryParse(PendingCapacityText, out var capacity) || capacity < 1 || capacity > 250)
+                return Loc.T("Capacity must be between 1 and 250");
+            var service = LobbyService;
+            if (capacity == (PlayerLimit?.Value ?? 6) &&
+                (service == null || !service.InLobby || !service.Lobby.IsValid() || Steamworks.SteamMatchmaking.GetLobbyMemberLimit(service.Lobby) == capacity))
+                return Loc.T("Room settings saved and applied");
+            if (service != null && service.InLobby && service.Lobby.IsValid())
+            {
+                var currentMembers = Steamworks.SteamMatchmaking.GetNumLobbyMembers(service.Lobby);
+                if (capacity < currentMembers) return Loc.T("Capacity cannot be below current player count ({0})", currentMembers);
+                if (!Steamworks.SteamMatchmaking.SetLobbyMemberLimit(service.Lobby, capacity))
+                    return Loc.T("Room capacity could not be applied");
+            }
+            PlayerLimit.Value = capacity;
+            if (RoomDefaultsConfigured != null) RoomDefaultsConfigured.Value = true;
+            Settings.Save();
+            Plugin.ApplyCapacityToNetwork(capacity);
+            PendingCapacityText = capacity.ToString();
+            if (CapacityInputField != null) CapacityInputField.SetTextWithoutNotify(PendingCapacityText);
+            LogEvent("room-capacity", "capacity=" + capacity + " activeLobby=" + (service != null && service.InLobby) + " " + Plugin.RestartTransportListening(capacity));
+            return service != null && service.InLobby
+                ? Loc.T("Room settings saved and applied")
+                : Loc.T("Room defaults saved; they will apply when you next host a room.");
+        }
+
+        private static string ApplyJoinable(bool joinable)
+        {
+            var service = LobbyService;
+            if (service == null || !service.InLobby || !service.Lobby.IsValid())
+            {
+                if (DefaultRoomJoinable != null) DefaultRoomJoinable.Value = joinable;
+                if (RoomDefaultsConfigured != null) RoomDefaultsConfigured.Value = true;
+                RoomJoinablePending = joinable;
+                Settings.Save();
+                if (RoomJoinableToggle != null) RoomJoinableToggle.SetValue(joinable, true);
+                return Loc.T("Room defaults saved; they will apply when you next host a room.");
+            }
+            try
+            {
+                var ok = Steamworks.SteamMatchmaking.SetLobbyJoinable(service.Lobby, joinable);
+                if (!ok) return Loc.T("Room join status could not be applied");
+                ManualJoinAllowed = joinable;
+                RoomJoinablePending = joinable;
+                if (DefaultRoomJoinable != null) DefaultRoomJoinable.Value = joinable;
+                if (RoomJoinableToggle != null) RoomJoinableToggle.SetValue(joinable, true);
+                LastJoinableSetKnown = true;
+                LastJoinableSet = joinable;
+                Settings.Save();
+                SyncRoomLobbyData(service);
+                LogEvent("room-joinable", "requested=" + joinable + " ok=true lobby=" + service.Lobby.m_SteamID);
+                return Loc.T("Room settings saved and applied");
+            }
+            catch (Exception e)
+            {
+                RoomJoinablePending = ManualJoinAllowed;
+                if (RoomJoinableToggle != null) RoomJoinableToggle.SetValue(ManualJoinAllowed, true);
+                LogEvent("room-joinable-error", e.Message);
+                return Loc.T("Action failed: {0}", e.Message);
+            }
+        }
         private static void BuildSettings()
         {
+            NativeSettingsSection(GuiContent, Loc.T("Lobby browser"));
+            var hideLockedControl = NewNativeSettingRow(GuiContent, "HideLockedLobbies",
+                Loc.T("Hide locked rooms"), Loc.T("Filter password-protected rooms out of the lobby list"), 64f);
+            var hideLockedToggle = UIF.Toggle(hideLockedControl, "HideLockedLobbiesToggle", LobbyListFilter.HideLocked,
+                NativeBoolAction(value =>
+                {
+                    LobbyListFilter.HideLocked = value;
+                    if (HideLockedLobbies != null) { HideLockedLobbies.Value = value; Settings.Save(); }
+                }));
+            hideLockedToggle.SetValue(LobbyListFilter.HideLocked, true);
+
             NativeSettingsSection(GuiContent, Loc.T("Language"));
             var languageControl = NewNativeSettingRow(GuiContent, "PanelLanguage", Loc.T("Panel language"), null, 64f);
-            UIF.Selector(languageControl, "PanelLanguageSelector", new Il2CppStringArray(Loc.LanguageNames), Loc.CurrentIndex,
+            UIF.Selector(languageControl, "PanelLanguageSelector", (Loc.LanguageNames), Loc.CurrentIndex,
                 NativeIntAction(index =>
                 {
                     if (index < 0 || index >= Loc.LanguageCodes.Length || index == Loc.CurrentIndex) return;
@@ -1820,74 +2387,25 @@ namespace MaydayHostControl
             NativeSettingsSection(GuiContent, Loc.T("Input settings"));
             var shortcutControl = NewNativeSettingRow(GuiContent, "Shortcut", Loc.T("Panel shortcut"),
                 GuiShortcutCapture ? Loc.T("Press any key to bind; Esc cancels") : Loc.T("Click the button, then press a key to bind"), 64f);
-            NativeButton(shortcutControl, "ShortcutCapture", GuiShortcutCapture ? Loc.T("Waiting for key…") : PanelShortcutDisplay,
-                GuiShortcutCapture ? ButtonStyle.Primary : ButtonStyle.Secondary, 220f, 42f,
+            KeybindButton(shortcutControl, "ShortcutCapture", PanelShortcutDisplay, GuiShortcutCapture,
                 () => { if (!GuiShortcutCapture) BeginShortcutCapture(); });
-            StyleOfficialKeybindButton(shortcutControl.GetComponentInChildren<UIButton>());
-
-            if (NetworkServer.activeHost || NetworkClient.active)
-            {
-                var broadcastShortcutControl = NewNativeSettingRow(GuiContent, "BroadcastShortcut", Loc.T("WC.BroadcastShortcut"),
-                    GuiShortcutCapture && GuiShortcutCaptureTarget == 1 ? Loc.T("Press any key to bind; Esc cancels") : Loc.T("Click the button, then press a key to bind"), 64f);
-                NativeButton(broadcastShortcutControl, "BroadcastShortcutCapture",
-                    GuiShortcutCapture && GuiShortcutCaptureTarget == 1 ? Loc.T("Waiting for key…") : BroadcastShortcutDisplay,
-                    GuiShortcutCapture && GuiShortcutCaptureTarget == 1 ? ButtonStyle.Primary : ButtonStyle.Secondary, 220f, 42f,
-                    () => { if (!GuiShortcutCapture) BeginShortcutCapture(1); });
-                StyleOfficialKeybindButton(broadcastShortcutControl.GetComponentInChildren<UIButton>());
-
-                var newlineControl = NewNativeSettingRow(GuiContent, "BroadcastNewline", Loc.T("WC.NewlineModifier"), null, 64f);
-                var newlineNames = new[] { "Shift+Enter", "Ctrl+Enter" };
-                var newlineIndex = string.Equals(BroadcastNewlineKey?.Value, "Ctrl", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
-                var newlineSelector = UIF.Selector(newlineControl, "BroadcastNewlineSelector", new Il2CppStringArray(newlineNames), newlineIndex,
-                    NativeIntAction(index =>
-                    {
-                        if (BroadcastNewlineKey != null)
-                        {
-                            BroadcastNewlineKey.Value = index == 1 ? "Ctrl" : "Shift";
-                            Settings.Save();
-                        }
-                    }), 320f);
-                if (newlineSelector != null && newlineSelector.ValueLabel != null)
-                {
-                    var labelRect = newlineSelector.ValueLabel.Rect;
-                    if (labelRect != null)
-                    {
-                        labelRect.anchorMin = new Vector2(0f, 0f);
-                        labelRect.anchorMax = new Vector2(1f, 1f);
-                        labelRect.offsetMin = new Vector2(52f, 0f);
-                        labelRect.offsetMax = new Vector2(-52f, 0f);
-                    }
-                }
-                var newlineLabel = newlineSelector != null && newlineSelector.ValueLabel != null ? newlineSelector.ValueLabel.GetComponent<TMP_Text>() : null;
-                if (newlineLabel != null)
-                {
-                    newlineLabel.fontStyle = FontStyles.Bold;
-                    newlineLabel.enableAutoSizing = false;
-                    newlineLabel.fontSize = UITheme.SizeSmall * 0.95f;
-                }
-                FitSelectorWidth(newlineSelector, newlineNames, 260f, 420f, 170f);
-            }
 
             var thirdPersonControl = NewNativeSettingRow(GuiContent, "ThirdPersonShortcut", Loc.T("WC.ThirdPersonShortcut"),
                 GuiShortcutCapture && GuiShortcutCaptureTarget == 2 ? Loc.T("Press any key to bind; Esc cancels") : Loc.T("Click the button, then press a key to bind"), 64f);
-            NativeButton(thirdPersonControl, "ThirdPersonShortcutButton",
-                GuiShortcutCapture && GuiShortcutCaptureTarget == 2 ? Loc.T("Waiting for key…") : ThirdPersonShortcutName,
-                GuiShortcutCapture && GuiShortcutCaptureTarget == 2 ? ButtonStyle.Primary : ButtonStyle.Secondary, 220f, 42f,
+            KeybindButton(thirdPersonControl, "ThirdPersonShortcutButton", ThirdPersonShortcutName,
+                GuiShortcutCapture && GuiShortcutCaptureTarget == 2,
                 () => { if (!GuiShortcutCapture) BeginShortcutCapture(2); });
-            StyleOfficialKeybindButton(thirdPersonControl.GetComponentInChildren<UIButton>());
 
             var freeLookControl = NewNativeSettingRow(GuiContent, "ThirdPersonFreeLookShortcut", Loc.T("WC.FreeLookShortcut"),
                 GuiShortcutCapture && GuiShortcutCaptureTarget == 3 ? Loc.T("Press any key to bind; Esc cancels") : Loc.T("Click the button, then press a key to bind"), 64f);
-            NativeButton(freeLookControl, "ThirdPersonFreeLookShortcutButton",
-                GuiShortcutCapture && GuiShortcutCaptureTarget == 3 ? Loc.T("Waiting for key…") : ThirdPersonFreeLookShortcutName,
-                GuiShortcutCapture && GuiShortcutCaptureTarget == 3 ? ButtonStyle.Primary : ButtonStyle.Secondary, 220f, 42f,
+            KeybindButton(freeLookControl, "ThirdPersonFreeLookShortcutButton", ThirdPersonFreeLookShortcutName,
+                GuiShortcutCapture && GuiShortcutCaptureTarget == 3,
                 () => { if (!GuiShortcutCapture) BeginShortcutCapture(3); });
-            StyleOfficialKeybindButton(freeLookControl.GetComponentInChildren<UIButton>());
 
             var currentSensitivity = ThirdPersonFreeLookSensitivity != null ? ThirdPersonFreeLookSensitivity.Value : 2.2f;
             var sensitivityControl = NewNativeSettingRow(GuiContent, "ThirdPersonFreeLookSensitivity", Loc.T("WC.FreeLookSensitivity"), null, 64f);
-            var sensitivityFormat = DelegateSupport.ConvertDelegate<Il2CppSystem.Func<float, string>>(new Func<float, string>(value => "x" + value.ToString("0.00")));
-            var sensitivityChanged = DelegateSupport.ConvertDelegate<Il2CppSystem.Action<float>>(new Action<float>(value =>
+            var sensitivityFormat = DelegateSupport.ConvertDelegate<System.Func<float, string>>(new Func<float, string>(value => "x" + value.ToString("0.00")));
+            var sensitivityChanged = DelegateSupport.ConvertDelegate<System.Action<float>>(new Action<float>(value =>
             {
                 if (ThirdPersonFreeLookSensitivity != null)
                 {
@@ -1896,21 +2414,6 @@ namespace MaydayHostControl
                 }
             }));
             UIF.Slider(sensitivityControl, "ThirdPersonFreeLookSensitivitySlider", 0.2f, 5.0f, currentSensitivity, false, sensitivityFormat, sensitivityChanged, 368f);
-
-            var invertControl = NewNativeSettingRow(GuiContent, "ThirdPersonFreeLookInvertY", Loc.T("WC.InvertFreeLookY"), null, 64f);
-            var invertToggle = UIF.Toggle(invertControl, "ThirdPersonFreeLookInvertYToggle", ThirdPersonFreeLookInvertY != null && ThirdPersonFreeLookInvertY.Value,
-                NativeBoolAction(value =>
-                {
-                    if (ThirdPersonFreeLookInvertY != null)
-                    {
-                        ThirdPersonFreeLookInvertY.Value = value;
-                        Settings.Save();
-                    }
-                }));
-            invertToggle.SetValue(ThirdPersonFreeLookInvertY != null && ThirdPersonFreeLookInvertY.Value, true);
-            invertToggle.Visual();
-            FreeLookInvertToggle = invertToggle;
-            FreeLookInvertRefreshFrame = Time.frameCount + 1;
 
             var cameraControlsControl = NewNativeSettingRow(GuiContent, "CameraFlyPlayerControls", Loc.T("WC.CameraFlyPlayerControls"), null, 64f);
             var cameraControlsToggle = UIF.Toggle(cameraControlsControl, "CameraFlyPlayerControlsToggle", CameraFlyPlayerControls != null && CameraFlyPlayerControls.Value,
@@ -1922,52 +2425,44 @@ namespace MaydayHostControl
                         Settings.Save();
                     }
                     if (CameraFlyActive && CameraFlyRig != null && CameraFlyRig.Motor != null)
-                        CameraFlyRig.Motor.enabled = value && CameraFlyPreviousMotorEnabled;
+                        CameraFlyRig.Motor.enabled = true;
                 }));
             cameraControlsToggle.SetValue(CameraFlyPlayerControls != null && CameraFlyPlayerControls.Value, true);
-            cameraControlsToggle.Visual();
+            ToggleVisual(cameraControlsToggle);
             CameraFlyControlsToggle = cameraControlsToggle;
             CameraFlyControlsRefreshFrame = Time.frameCount + 1;
 
             var cameraControlsKeyControl = NewNativeSettingRow(GuiContent, "CameraFlyControlsKey", Loc.T("WC.CameraFlyControlsKey"),
                 GuiShortcutCapture && GuiShortcutCaptureTarget == 5 ? Loc.T("Press any key to bind; Esc cancels") : Loc.T("Click the button, then press a key to bind"), 64f);
-            NativeButton(cameraControlsKeyControl, "CameraFlyControlsKeyButton",
-                GuiShortcutCapture && GuiShortcutCaptureTarget == 5 ? Loc.T("Waiting for key…") : CameraFlyControlsShortcutName,
-                GuiShortcutCapture && GuiShortcutCaptureTarget == 5 ? ButtonStyle.Primary : ButtonStyle.Secondary, 220f, 42f,
+            KeybindButton(cameraControlsKeyControl, "CameraFlyControlsKeyButton", CameraFlyControlsShortcutName,
+                GuiShortcutCapture && GuiShortcutCaptureTarget == 5,
                 () => { if (!GuiShortcutCapture) BeginShortcutCapture(5); });
-            StyleOfficialKeybindButton(cameraControlsKeyControl.GetComponentInChildren<UIButton>());
 
             if (!IsMemberSession)
             {
                 var forceApKeyControl = NewNativeSettingRow(GuiContent, "ForceAutopilotKey", Loc.T("WC.ForceAutopilotKey"),
                     GuiShortcutCapture && GuiShortcutCaptureTarget == 6 ? Loc.T("Press any key to bind; Esc cancels") : Loc.T("Click the button, then press a key to bind"), 64f);
-                NativeButton(forceApKeyControl, "ForceAutopilotKeyButton",
-                    GuiShortcutCapture && GuiShortcutCaptureTarget == 6 ? Loc.T("Waiting for key…") : ForceAutopilotShortcutName,
-                    GuiShortcutCapture && GuiShortcutCaptureTarget == 6 ? ButtonStyle.Primary : ButtonStyle.Secondary, 220f, 42f,
+                KeybindButton(forceApKeyControl, "ForceAutopilotKeyButton", ForceAutopilotShortcutName,
+                    GuiShortcutCapture && GuiShortcutCaptureTarget == 6,
                     () => { if (!GuiShortcutCapture) BeginShortcutCapture(6); });
-                StyleOfficialKeybindButton(forceApKeyControl.GetComponentInChildren<UIButton>());
             }
 
             var hideHudKeyControl = NewNativeSettingRow(GuiContent, "HideHudKey", Loc.T("WC.HideHudKey"),
                 GuiShortcutCapture && GuiShortcutCaptureTarget == 7 ? Loc.T("Press any key to bind; Esc cancels") : Loc.T("Click the button, then press a key to bind"), 64f);
-            NativeButton(hideHudKeyControl, "HideHudKeyButton",
-                GuiShortcutCapture && GuiShortcutCaptureTarget == 7 ? Loc.T("Waiting for key…") : HideHudShortcutName,
-                GuiShortcutCapture && GuiShortcutCaptureTarget == 7 ? ButtonStyle.Primary : ButtonStyle.Secondary, 220f, 42f,
+            KeybindButton(hideHudKeyControl, "HideHudKeyButton", HideHudShortcutName,
+                GuiShortcutCapture && GuiShortcutCaptureTarget == 7,
                 () => { if (!GuiShortcutCapture) BeginShortcutCapture(7); });
-            StyleOfficialKeybindButton(hideHudKeyControl.GetComponentInChildren<UIButton>());
 
             var cameraFlyControl = NewNativeSettingRow(GuiContent, "CameraFlyShortcut", Loc.T("WC.CameraFlyShortcut"),
                 GuiShortcutCapture && GuiShortcutCaptureTarget == 4 ? Loc.T("Press any key to bind; Esc cancels") : Loc.T("Click the button, then press a key to bind"), 64f);
-            NativeButton(cameraFlyControl, "CameraFlyShortcutButton",
-                GuiShortcutCapture && GuiShortcutCaptureTarget == 4 ? Loc.T("Waiting for key…") : CameraFlyShortcutName,
-                GuiShortcutCapture && GuiShortcutCaptureTarget == 4 ? ButtonStyle.Primary : ButtonStyle.Secondary, 220f, 42f,
+            KeybindButton(cameraFlyControl, "CameraFlyShortcutButton", CameraFlyShortcutName,
+                GuiShortcutCapture && GuiShortcutCaptureTarget == 4,
                 () => { if (!GuiShortcutCapture) BeginShortcutCapture(4); });
-            StyleOfficialKeybindButton(cameraFlyControl.GetComponentInChildren<UIButton>());
 
             var flySpeed = CameraFlySpeed != null ? CameraFlySpeed.Value : 8f;
             var flySpeedControl = NewNativeSettingRow(GuiContent, "CameraFlySpeed", Loc.T("WC.CameraFlySpeed"), null, 64f);
-            var flySpeedFormat = DelegateSupport.ConvertDelegate<Il2CppSystem.Func<float, string>>(new Func<float, string>(value => value.ToString("0.0") + " m/s"));
-            var flySpeedChanged = DelegateSupport.ConvertDelegate<Il2CppSystem.Action<float>>(new Action<float>(value =>
+            var flySpeedFormat = DelegateSupport.ConvertDelegate<System.Func<float, string>>(new Func<float, string>(value => value.ToString("0.0") + " m/s"));
+            var flySpeedChanged = DelegateSupport.ConvertDelegate<System.Action<float>>(new Action<float>(value =>
             {
                 if (CameraFlySpeed != null)
                 {
@@ -1976,7 +2471,6 @@ namespace MaydayHostControl
                 }
             }));
             UIF.Slider(flySpeedControl, "CameraFlySpeedSlider", 1.0f, 30.0f, flySpeed, false, flySpeedFormat, flySpeedChanged, 368f);
-
 
             BuildUpdateSection();
         }
@@ -2004,8 +2498,12 @@ namespace MaydayHostControl
                 {
                     case UpdateCheckStatus.Checking: return current + " · " + Loc.T("Checking…");
                     case UpdateCheckStatus.UpToDate: return current + " · " + Loc.T("Up to date");
-                    case UpdateCheckStatus.Available: return current + " · " + Loc.T("Open download page");
+                    case UpdateCheckStatus.Available: return current + " · " + Loc.T("Latest version: {0}", UpdateLatestVersion);
+                    case UpdateCheckStatus.Downloading: return current + " · " + Loc.T("Downloading…");
+                    case UpdateCheckStatus.Installed: return Loc.T("Updated to {0} · Restart the game", UpdateLatestVersion);
                     case UpdateCheckStatus.NoRelease: return current + " · " + Loc.T("No release published yet");
+                    case UpdateCheckStatus.Failed:
+                        return UpdateError.Length > 0 ? current + " · " + Loc.T("Update failed: {0}", UpdateError) : current + " · " + Loc.T("Check failed · Retry");
                     default: return current;
                 }
             }
@@ -2019,7 +2517,9 @@ namespace MaydayHostControl
                 {
                     case UpdateCheckStatus.Checking: return Loc.T("Checking…");
                     case UpdateCheckStatus.UpToDate: return Loc.T("Up to date");
-                    case UpdateCheckStatus.Available: return Loc.T("New version {0}", UpdateLatestVersion);
+                    case UpdateCheckStatus.Available: return Loc.T("Update now");
+                    case UpdateCheckStatus.Downloading: return Loc.T("Downloading…");
+                    case UpdateCheckStatus.Installed: return Loc.T("Restart to apply");
                     case UpdateCheckStatus.NoRelease: return Loc.T("No release published yet");
                     case UpdateCheckStatus.Failed: return Loc.T("Check failed · Retry");
                     default: return Loc.T("Check for updates");
@@ -2030,9 +2530,6 @@ namespace MaydayHostControl
         private static void ApplyUpdateButtonStyle(UIButton button)
         {
             if (button == null) return;
-            // The game's focus ring draws an outline around a button after a click; the update entry is
-            // not a toggle, so its ring is removed from the hierarchy instead of only disabled.
-            if (button.Ring != null) button.Ring.gameObject.SetActive(false);
             lock (UpdateGate)
             {
                 switch (UpdateStatus)
@@ -2042,8 +2539,13 @@ namespace MaydayHostControl
                         SetPlayerActionColors(button, KickRed, Color.white);
                         break;
                     case UpdateCheckStatus.Checking:
-                        button.SetInteractable(true);
+                    case UpdateCheckStatus.Downloading:
+                        button.SetInteractable(false);
                         SetPlayerActionColors(button, UITheme.PaperDk, UITheme.Ink);
+                        break;
+                    case UpdateCheckStatus.Installed:
+                        button.SetInteractable(false);
+                        SetPlayerActionColors(button, UITheme.PaperDk, UITheme.InkSoft);
                         break;
                     case UpdateCheckStatus.UpToDate:
                     case UpdateCheckStatus.NoRelease:
@@ -2060,24 +2562,180 @@ namespace MaydayHostControl
 
         private static void OnUpdateCheckClicked()
         {
-            string url;
+            bool available;
             lock (UpdateGate)
             {
-                if (UpdateStatus == UpdateCheckStatus.Checking) return;
-                url = UpdateStatus == UpdateCheckStatus.Available ? UpdateReleaseUrl : null;
+                if (UpdateStatus == UpdateCheckStatus.Checking || UpdateStatus == UpdateCheckStatus.Downloading) return;
+                available = UpdateStatus == UpdateCheckStatus.Available;
             }
-            if (!string.IsNullOrEmpty(url))
+            if (available)
             {
-                try
-                {
-                    Application.OpenURL(url);
-                    LogEvent("update-open-release", "url=" + url);
-                }
-                catch (Exception e) { Log?.LogWarning("[MaydayHostControl] open release url failed: " + e.Message); }
+                StartUpdateInstall();
+                UpdateRefreshPending = true;
                 return;
             }
             StartUpdateCheck();
             UpdateRefreshPending = true;
+        }
+
+        // 下载最新版本的发布包，解出程序集覆盖已安装的 DLL；下次启动生效。
+        private static void StartUpdateInstall()
+        {
+            lock (UpdateGate) UpdateStatus = UpdateCheckStatus.Downloading;
+            try
+            {
+                var thread = new System.Threading.Thread(UpdateInstallWorker) { IsBackground = true, Name = "MaydayHostControlUpdateInstall" };
+                thread.Start();
+            }
+            catch (Exception e)
+            {
+                lock (UpdateGate)
+                {
+                    UpdateStatus = UpdateCheckStatus.Failed;
+                    UpdateError = e.Message;
+                }
+                UpdateRefreshPending = true;
+            }
+        }
+
+        private static void UpdateInstallWorker()
+        {
+            var ok = false;
+            var detail = string.Empty;
+            string assetUrl, assetName, latest;
+            lock (UpdateGate)
+            {
+                assetUrl = UpdateAssetUrl;
+                assetName = UpdateAssetName;
+                latest = UpdateLatestVersion;
+            }
+            try
+            {
+                if (assetUrl.Length == 0)
+                {
+                    // 没有可直接安装的资产：只能打开下载页。
+                    detail = Loc.T("No release published yet");
+                    try { Application.OpenURL(UpdateReleaseUrl.Length > 0 ? UpdateReleaseUrl : UpdateRepoUrl + "/releases"); } catch { }
+                }
+                else
+                {
+                    var updatesDir = Path.Combine(BepInEx.Paths.GameRootPath, "Mods", "_updates");
+                    Directory.CreateDirectory(updatesDir);
+                    var safeName = assetName.Length > 0 ? assetName : ("update-" + latest + ".zip");
+                    var archive = Path.Combine(updatesDir, safeName);
+                    if (File.Exists(archive)) { try { File.Delete(archive); } catch { } }
+                    int code; long bytes;
+                    LogEvent("update-download", "url=" + assetUrl + " file=" + safeName);
+                    if (!ReportMod.HttpDownload(assetUrl, archive, out code, out bytes))
+                    {
+                        detail = "HTTP " + code;
+                    }
+                    else
+                    {
+                        LogEvent("update-downloaded", "file=" + safeName + " bytes=" + bytes);
+                        ok = InstallFromArchive(archive, latest, out detail);
+                    }
+                }
+            }
+            catch (Exception e)
+            {
+                detail = e.GetType().Name + ": " + e.Message;
+                Log?.LogWarning("[MaydayHostControl] update install failed: " + e);
+            }
+            lock (UpdateGate)
+            {
+                UpdateStatus = ok ? UpdateCheckStatus.Installed : UpdateCheckStatus.Failed;
+                UpdateError = ok ? string.Empty : detail;
+            }
+            UpdateRefreshPending = true;
+            LogEvent("update-install", "ok=" + ok + " latest=" + latest + " detail=" + (detail.Length > 0 ? detail : "-"));
+        }
+
+        // 从下载到的 zip 里取出 Mods/Mayday.HostControl.dll 覆盖当前安装位置。
+        private static bool InstallFromArchive(string archive, string expectedVersion, out string detail)
+        {
+            detail = string.Empty;
+            var target = ResolveInstalledAssemblyPath();
+            if (target == null)
+            {
+                detail = "installed dll not found";
+                return false;
+            }
+            var updatesDir = System.IO.Path.Combine(BepInEx.Paths.GameRootPath, "Mods", "_updates");
+            var temp = System.IO.Path.Combine(updatesDir, "extract-" + System.Guid.NewGuid().ToString("N") + ".dll");
+            try
+            {
+                if (!ZipExtract.Contains(archive, "/Mayday.HostControl.dll"))
+                {
+                    detail = "dll not in package";
+                    return false;
+                }
+                System.IO.Directory.CreateDirectory(updatesDir);
+                if (!ZipExtract.Extract(archive, "/Mayday.HostControl.dll", temp))
+                {
+                    detail = "extract failed";
+                    return false;
+                }
+
+                // 版本核对：包比当前还旧就不装，避免把用户降级。
+                // 裁剪版 Mono 没有 AssemblyName.GetAssemblyName，改读包内 manifest.json。
+                var packed = ReadPackagedVersion(archive, updatesDir);
+                LogEvent("update-extract", "dll=" + temp + " packed=" + (packed.Length > 0 ? packed : "-") + " expect=" + expectedVersion);
+                if (packed.Length > 0 && expectedVersion.Length > 0 && CompareVersions(packed, expectedVersion) < 0)
+                {
+                    detail = "packed version " + packed + " < " + expectedVersion;
+                    return false;
+                }
+
+                var backup = target + ".bak";
+                if (System.IO.File.Exists(target)) System.IO.File.Copy(target, backup, true);
+                System.IO.File.Copy(temp, target, true);
+                return true;
+            }
+            catch (Exception e)
+            {
+                detail = e.GetType().Name + ": " + e.Message;
+                return false;
+            }
+            finally
+            {
+                try { if (System.IO.File.Exists(temp)) System.IO.File.Delete(temp); } catch { }
+            }
+        }
+
+        private static string ReadPackagedVersion(string archive, string workDir)
+        {
+            var manifest = System.IO.Path.Combine(workDir, "manifest-" + System.Guid.NewGuid().ToString("N") + ".json");
+            try
+            {
+                if (!ZipExtract.Extract(archive, "/manifest.json", manifest) && !ZipExtract.Extract(archive, "manifest.json", manifest)) return string.Empty;
+                var body = System.IO.File.ReadAllText(manifest, System.Text.Encoding.UTF8);
+                var root = JObject.Parse(body);
+                return ExtractVersion((string)root["version"]);
+            }
+            catch { return string.Empty; }
+            finally
+            {
+                try { if (System.IO.File.Exists(manifest)) System.IO.File.Delete(manifest); } catch { }
+            }
+        }
+
+        // 当前加载的程序集所在目录即包内 Mods 目录；MelonLoader 从字节加载，Location 可能为空，故兜底走固定包路径。
+        private static string ResolveInstalledAssemblyPath()
+        {
+            var candidates = new List<string>();
+            try
+            {
+                var location = typeof(Plugin).Assembly.Location;
+                if (!string.IsNullOrEmpty(location)) candidates.Add(location);
+            }
+            catch { }
+            candidates.Add(Path.Combine(BepInEx.Paths.GameRootPath, "Mods", "MaydayPkg.mayday-host-control", "Mods", "Mayday.HostControl.dll"));
+            foreach (var candidate in candidates)
+            {
+                try { if (File.Exists(candidate)) return candidate; } catch { }
+            }
+            return null;
         }
 
         private static void StartUpdateCheck()
@@ -2102,40 +2760,99 @@ namespace MaydayHostControl
             }
         }
 
+        // 官方 Mono profile 里 HttpWebRequest.Timeout / ReadWriteTimeout 只有 getter。
+        private static void TrySetRequestTimeout(HttpWebRequest request, int milliseconds)
+        {
+            try
+            {
+                var timeout = AccessTools.PropertySetter(typeof(HttpWebRequest), "Timeout");
+                timeout?.Invoke(request, new object[] { milliseconds });
+            }
+            catch { }
+            try
+            {
+                var rw = AccessTools.PropertySetter(typeof(HttpWebRequest), "ReadWriteTimeout");
+                rw?.Invoke(request, new object[] { milliseconds });
+            }
+            catch { }
+        }
+
+        // 官方 1.x 把 UIToggle.Visual() 收成私有方法：反射刷新，失败不影响功能。
+        private static void ToggleVisual(Mayday.UI.UIToggle toggle)
+        {
+            if (toggle == null) return;
+            try { AccessTools.Method(typeof(Mayday.UI.UIToggle), "Visual")?.Invoke(toggle, null); } catch { }
+        }
         private static void CheckUpdateWorker()
         {
             var status = UpdateCheckStatus.Failed;
             var latest = string.Empty;
             var url = string.Empty;
+            var assetUrl = string.Empty;
+            var assetName = string.Empty;
+            var detail = string.Empty;
             try
             {
-                using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(6) };
-                client.DefaultRequestHeaders.UserAgent.ParseAdd("MaydayHostControl/" + Version);
-                client.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
-                using var response = client.GetAsync(UpdateApiUrl).GetAwaiter().GetResult();
-                if (response.StatusCode == HttpStatusCode.NotFound)
+                // 游戏内 TLS 不可用（裁剪版 Mono 缺 MonoSslStream），GitHub 一律走 system curl。
+                string tagsBody;
+                int tagsCode;
+                if (!ReportMod.HttpGetText(UpdateTagsUrl, out tagsBody, out tagsCode) || tagsBody.Length == 0)
                 {
-                    status = UpdateCheckStatus.NoRelease;
-                }
-                else if (!response.IsSuccessStatusCode)
-                {
-                    Log?.LogWarning("[MaydayHostControl] update check http " + (int)response.StatusCode);
+                    detail = "HTTP " + tagsCode;
                 }
                 else
                 {
-                    var body = response.Content.ReadAsStringAsync().GetAwaiter().GetResult();
-                    using var document = JsonDocument.Parse(body);
-                    var root = document.RootElement;
-                    if (root.TryGetProperty("tag_name", out var tag)) latest = ExtractVersion(tag.GetString());
-                    if (root.TryGetProperty("html_url", out var page)) url = page.GetString() ?? string.Empty;
-                    if (!IsAllowedReleaseUrl(url)) url = string.Empty;
-                    if (latest.Length == 0 || url.Length == 0)
+                    var tags = JArray.Parse(tagsBody);
+                    foreach (var token in tags)
                     {
-                        Log?.LogWarning("[MaydayHostControl] update check malformed release payload");
+                        var tag = token as JObject;
+                        if (tag == null) continue;
+                        var version = ExtractVersion((string)tag["name"]);
+                        if (version.Length == 0) continue;
+                        if (latest.Length == 0 || CompareVersions(version, latest) > 0) latest = version;
+                    }
+                    if (latest.Length == 0)
+                    {
+                        status = UpdateCheckStatus.NoRelease;
                     }
                     else
                     {
                         status = CompareVersions(latest, Version) > 0 ? UpdateCheckStatus.Available : UpdateCheckStatus.UpToDate;
+                        // 找同 tag 的 release：拿可直接安装的资产 + 下载页兜底。
+                        string releasesBody;
+                        int releasesCode;
+                        if (ReportMod.HttpGetText(UpdateReleasesUrl, out releasesBody, out releasesCode) && releasesBody.Length > 0)
+                        {
+                            var releases = JArray.Parse(releasesBody);
+                            foreach (var token in releases)
+                            {
+                                var release = token as JObject;
+                                if (release == null) continue;
+                                if (ExtractVersion((string)release["tag_name"]) != latest) continue;
+                                var html = (string)release["html_url"] ?? string.Empty;
+                                if (IsAllowedReleaseUrl(html)) url = html;
+                                var assets = release["assets"] as JArray;
+                                if (assets != null)
+                                {
+                                    foreach (var assetToken in assets)
+                                    {
+                                        var asset = assetToken as JObject;
+                                        if (asset == null) continue;
+                                        var candidateName = (string)asset["name"] ?? string.Empty;
+                                        var candidateUrl = (string)asset["browser_download_url"] ?? string.Empty;
+                                        if (!IsAllowedAssetUrl(candidateUrl)) continue;
+                                        if (!candidateName.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)
+                                            && !candidateName.EndsWith(".maydaymod", StringComparison.OrdinalIgnoreCase)
+                                            && !candidateName.EndsWith(".mamod", StringComparison.OrdinalIgnoreCase)) continue;
+                                        assetUrl = candidateUrl;
+                                        assetName = candidateName;
+                                        break;
+                                    }
+                                }
+                                break;
+                            }
+                        }
+                        if (url.Length == 0) url = UpdateRepoUrl + "/releases/tag/" + latest;
                     }
                 }
             }
@@ -2143,16 +2860,20 @@ namespace MaydayHostControl
             {
                 Log?.LogWarning("[MaydayHostControl] update check failed: " + e.Message);
                 status = UpdateCheckStatus.Failed;
+                detail = e.Message;
             }
             lock (UpdateGate)
             {
                 UpdateStatus = status;
                 UpdateLatestVersion = latest;
                 UpdateReleaseUrl = url;
+                UpdateAssetUrl = assetUrl;
+                UpdateAssetName = assetName;
+                UpdateError = detail;
                 UpdateCheckedUtc = DateTime.UtcNow;
             }
             UpdateRefreshPending = true;
-            LogEvent("update-check", "status=" + status + " latest=" + (latest.Length > 0 ? latest : "-") + " checkedUtc=" + UpdateCheckedUtc.ToString("O"));
+            LogEvent("update-check", "status=" + status + " latest=" + (latest.Length > 0 ? latest : "-") + " asset=" + (assetName.Length > 0 ? assetName : "-") + " checkedUtc=" + UpdateCheckedUtc.ToString("O"));
         }
 
         private static string ExtractVersion(string raw)
@@ -2167,6 +2888,12 @@ namespace MaydayHostControl
             return !string.IsNullOrEmpty(url)
                 && url.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
                 && url.StartsWith(UpdateRepoUrl + "/releases/", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static bool IsAllowedAssetUrl(string url)
+        {
+            return !string.IsNullOrEmpty(url)
+                && url.StartsWith(UpdateRepoUrl + "/releases/download/", StringComparison.OrdinalIgnoreCase);
         }
 
         private static int CompareVersions(string left, string right)
@@ -2195,14 +2922,22 @@ namespace MaydayHostControl
             try
             {
                 var result = action();
-                GuiStatus = alreadyLocalized ? result : Loc.RecoveryMessage(result);
+                ReportStatus(alreadyLocalized ? result : Loc.RecoveryMessage(result));
             }
             catch (Exception e)
             {
-                GuiStatus = Loc.T("Action failed: {0}", e.Message);
+                ReportStatus(Loc.T("Action failed: {0}", e.Message));
                 Log?.LogError("[MaydayHostControl] GUI action failed: " + e);
             }
             RebuildContent();
+        }
+
+        // 房间页不再有“状态”行：结果统一用游戏官方通知条（Mayday.Notify）反馈。
+        private static void ReportStatus(string message)
+        {
+            GuiStatus = message ?? string.Empty;
+            if (string.IsNullOrEmpty(GuiStatus)) return;
+            try { Mayday.Notify.Local(GuiStatus, Mayday.NotifyKind.Info, new object[0]); } catch { }
         }
 
         private static void NativeDisplayRow(Transform parent, string label, string value, bool wrap = false, bool danger = false)
@@ -2219,74 +2954,11 @@ namespace MaydayHostControl
 
         private static void LayoutLocalizedTabs(Transform parent)
         {
-            if (GuiNavButtons == null || GuiNavButtons.Length == 0) return;
-            const float left = 32f;
-            const float bounds = 1116f;
-            const float gap = 8f;
-            const float padding = 24f;
-            var visibleIndices = PanelOpenedForDefaults
-                ? new[] { 2, 4 }
-                : IsMemberSession
-                    ? new[] { 0, SettingsTabIndex }
-                    : Enumerable.Range(0, GuiNavButtons.Length).ToArray();
-            foreach (var i in Enumerable.Range(0, GuiNavButtons.Length))
-                if (GuiNavButtons[i] != null) GuiNavButtons[i].gameObject.SetActive(visibleIndices.Contains(i));
-
-            var textWidths = new float[visibleIndices.Length];
-            var texts = new TMP_Text[visibleIndices.Length];
-            var naturalTotal = gap * Math.Max(0, visibleIndices.Length - 1);
-            for (var j = 0; j < visibleIndices.Length; j++)
-            {
-                var text = GuiNavButtons[visibleIndices[j]].GetComponentInChildren<TMP_Text>();
-                texts[j] = text;
-                if (text == null) continue;
-                text.enableAutoSizing = false;
-                text.enableWordWrapping = false;
-                text.overflowMode = TextOverflowModes.Overflow;
-                text.fontSize = UITheme.SizeBody;
-                textWidths[j] = text.GetPreferredValues(text.text, float.PositiveInfinity, 60f).x;
-                naturalTotal += Mathf.Max(120f, textWidths[j] + padding);
-            }
-            var commonFontScale = 1f;
-            if (naturalTotal > bounds)
-            {
-                var low = 0f;
-                var high = 1f;
-                for (var iteration = 0; iteration < 12; iteration++)
-                {
-                    var candidateScale = (low + high) * 0.5f;
-                    var candidateTotal = gap * Math.Max(0, visibleIndices.Length - 1);
-                    for (var j = 0; j < visibleIndices.Length; j++)
-                        candidateTotal += Mathf.Max(120f, textWidths[j] * candidateScale + padding);
-                    if (candidateTotal <= bounds) low = candidateScale;
-                    else high = candidateScale;
-                }
-                commonFontScale = low;
-            }
-            var widths = new float[visibleIndices.Length];
-            var tabAreaWidth = gap * Math.Max(0, visibleIndices.Length - 1);
-            for (var j = 0; j < visibleIndices.Length; j++)
-            {
-                widths[j] = Mathf.Max(120f, textWidths[j] * commonFontScale + padding);
-                tabAreaWidth += widths[j];
-            }
-            var x = left + Mathf.Max(0f, (bounds - tabAreaWidth) * 0.5f);
-            const float tabY = -132f;
-            for (var j = 0; j < visibleIndices.Length; j++)
-            {
-                var button = GuiNavButtons[visibleIndices[j]];
-                var rect = button.GetComponent<RectTransform>();
-                var text = texts[j];
-                if (rect == null || text == null) continue;
-                rect.sizeDelta = new Vector2(widths[j], 54f);
-                rect.anchoredPosition = new Vector2(x, tabY);
-                text.enableAutoSizing = false;
-                text.enableWordWrapping = false;
-                text.overflowMode = TextOverflowModes.Overflow;
-                text.fontSize = UITheme.SizeBody * commonFontScale;
-                text.ForceMeshUpdate();
-                x += widths[j] + gap;
-            }
+            if (GuiNavButtons == null) return;
+            var visible = PanelOpenedForDefaults ? new[] { 2, 4 } : IsMemberSession
+                ? new[] { 0, SettingsTabIndex } : Enumerable.Range(0, GuiNavButtons.Length).ToArray();
+            for (var i = 0; i < GuiNavButtons.Length; i++)
+                if (GuiNavButtons[i] != null) GuiNavButtons[i].gameObject.SetActive(visible.Contains(i));
         }
 
         private static float MeasureTextHeight(TMP_Text text, float width)
@@ -2294,14 +2966,23 @@ namespace MaydayHostControl
             text.enableAutoSizing = false;
             text.enableWordWrapping = true;
             text.overflowMode = TextOverflowModes.Overflow;
-            return Mathf.Ceil(text.GetPreferredValues(text.text ?? string.Empty, Mathf.Max(1f, width), float.PositiveInfinity).y) + 2f;
+            return Mathf.Ceil(text.GetPreferredValues(text.text ?? string.Empty, Mathf.Max(1f, width), 3.4028235E+38f).y) + 2f;
         }
 
-        private static float NextAdaptiveLayoutTime;
+        private static bool AdaptiveLayoutDirty = true;
+        private static Vector2 AdaptiveLayoutSize;
         private static void RefreshAdaptiveLayout(bool force = false)
         {
-            if (GuiContent == null || (!force && Time.unscaledTime < NextAdaptiveLayoutTime)) return;
-            NextAdaptiveLayoutTime = Time.unscaledTime + 0.15f;
+            if (GuiContent == null) return;
+            // 只有页面重建或窗口尺寸变化才重排；不再按 150ms 轮询全量重建。
+            var screenSize = new Vector2(Screen.width, Screen.height);
+            if (screenSize != AdaptiveLayoutSize)
+            {
+                AdaptiveLayoutSize = screenSize;
+                AdaptiveLayoutDirty = true;
+            }
+            if (!force && !AdaptiveLayoutDirty) return;
+            AdaptiveLayoutDirty = false;
             Canvas.ForceUpdateCanvases();
             LayoutRebuilder.ForceRebuildLayoutImmediate(GuiContent);
             foreach (var card in GuiContent.GetComponentsInChildren<RectTransform>())
@@ -2330,35 +3011,7 @@ namespace MaydayHostControl
             foreach (var row in GuiContent.GetComponentsInChildren<LayoutElement>())
             {
                 var rowNode = row.transform;
-                if (rowNode.name.StartsWith("OfficialSettingRow."))
-                {
-                    // Preserve the native row's minimum; only grow it when translated text/actions need more space.
-                    var texts = rowNode.Find("Texts");
-                    var controls = rowNode.Find("OfficialControl");
-                    var needed = row.preferredHeight;
-                    if (texts != null)
-                    {
-                        var stack = texts.GetComponent<VerticalLayoutGroup>();
-                        var textHeight = 0f;
-                        foreach (var text in texts.GetComponentsInChildren<TMP_Text>())
-                        {
-                            var width = text.GetComponent<RectTransform>().rect.width;
-                            if (width <= 1f) continue;
-                            var required = MeasureTextHeight(text, width);
-                            var le = text.GetComponent<LayoutElement>();
-                            if (le != null) { le.minHeight = required; le.preferredHeight = required; }
-                            textHeight += required;
-                        }
-                        if (stack != null) textHeight += stack.padding.top + stack.padding.bottom + Mathf.Max(0, texts.childCount - 1) * stack.spacing;
-                        needed = Mathf.Max(needed, textHeight);
-                    }
-                    if (controls != null)
-                        foreach (var button in controls.GetComponentsInChildren<UIButton>())
-                            needed = Mathf.Max(needed, button.GetComponent<RectTransform>().rect.height);
-                    row.minHeight = needed;
-                    row.preferredHeight = needed;
-                    continue;
-                }
+                if (rowNode.name.StartsWith("OfficialSettingRow.")) continue;
                 if (rowNode.name.StartsWith("SettingRow.") || rowNode.name.StartsWith("Ban."))
                 {
                     var textColumn = rowNode.Find("Texts");
@@ -2466,7 +3119,8 @@ namespace MaydayHostControl
                     element.minHeight = height;
                     element.preferredHeight = height;
                 }
-                if (node.name == "Actions" || node.name == "Control" || node.name == "OfficialControl")
+                if (node.name == "OfficialControl") continue;
+                if (node.name == "Control")
                 {
                     float width = layout.padding.left + layout.padding.right;
                     for (var i = 0; i < node.childCount; i++)
@@ -2479,18 +3133,6 @@ namespace MaydayHostControl
                     element.preferredWidth = width;
                 }
             }
-        }
-
-        private static void SizeButtonToText(UIButton button, ref float width, ref float height, float maxWidth)
-        {
-            var text = button.GetComponentInChildren<TMP_Text>();
-            if (text == null) return;
-            text.enableAutoSizing = false;
-            text.enableWordWrapping = true;
-            text.overflowMode = TextOverflowModes.Overflow;
-            var natural = text.GetPreferredValues(text.text, float.PositiveInfinity, float.PositiveInfinity);
-            width = Mathf.Min(maxWidth, Mathf.Max(width, natural.x + 40f));
-            height = Mathf.Max(height, MeasureTextHeight(text, width - 40f) + 20f);
         }
 
         private static UIText NativeFlowText(Transform parent, string name, string value, float size, Color color, TextAlignmentOptions alignment, bool wrap)
@@ -2507,23 +3149,8 @@ namespace MaydayHostControl
 
         private static UIButton NativeFooterButton(Transform parent, string name, string label, ButtonStyle style, float x, float width, Action action)
         {
-            const float height = 58f;
-            var button = UIF.Button(parent, name, label, NativeAction(action), style, width, height,
-                new Il2CppSystem.Nullable<GlyphId>(), -1f, -1f);
-            var text = button.GetComponentInChildren<TMP_Text>();
-            if (text != null)
-            {
-                text.enableWordWrapping = false;
-                text.enableAutoSizing = true;
-                text.fontSizeMax = text.fontSize;
-                text.fontSizeMin = Mathf.Min(text.fontSizeMax, UITheme.SizeSmall * 0.7f);
-                text.overflowMode = TextOverflowModes.Truncate;
-            }
-            // All footer buttons share the same top, bottom and scale, including while selected/hovered.
-            UIF.At(button.GetComponent<RectTransform>(), UIF.TopLeft, new Vector2(x, -810f), new Vector2(width, height));
-            UIF.LE(button.gameObject, width, height, 0f, 0f, width, height);
-            button.hoverScale = 1f;
-            button.Snap();
+            var button = UIF.Button(parent, name, label, NativeAction(action), style);
+            UIF.LE(button.gameObject, 0f, UITheme.ButtonHeight, 1f);
             return button;
         }
 
@@ -2532,127 +3159,75 @@ namespace MaydayHostControl
             if (!NetworkServer.activeHost) return false;
             foreach (var pair in Online.ToArray())
             {
-                if (pair.Key == null || pair.Value == null || IsLocalHostConnection(pair.Key)) continue;
+                if (pair.Key == null || pair.Value == null || pair.Value.Pending || IsLocalHostConnection(pair.Key)) continue;
                 var identity = pair.Key.identity;
                 if (identity == null) continue;
-                var player = identity.GetComponent<Il2CppMayday.PlayerNet>();
+                var player = identity.GetComponent<Mayday.PlayerNet>();
                 if (player != null && IsPlayerEliminated(player)) return true;
             }
             return false;
         }
 
-        private static float MeasureFooterButtonWidth(UIButton button, float minWidth, float maxWidth)
-        {
-            if (button == null) return minWidth;
-            var text = button.GetComponentInChildren<TMP_Text>();
-            if (text == null) return minWidth;
-            var autoSizing = text.enableAutoSizing;
-            var previousFontSize = text.fontSize;
-            if (text.fontSizeMax > 0f) text.fontSize = text.fontSizeMax;
-            text.enableAutoSizing = false;
-            text.enableWordWrapping = false;
-            text.overflowMode = TextOverflowModes.Overflow;
-            var naturalWidth = 0f;
-            try { naturalWidth = text.GetPreferredValues(text.text ?? string.Empty, float.PositiveInfinity, 60f).x; }
-            catch { /* Keep the minimum when TMP metrics are not ready yet. */ }
-            text.fontSize = previousFontSize;
-            text.enableAutoSizing = autoSizing;
-            text.overflowMode = TextOverflowModes.Truncate;
-            return Mathf.Clamp(naturalWidth + 40f, minWidth, maxWidth);
-        }
-
-        private static void PlaceFooterButton(UIButton button, float x, float width)
-        {
-            if (button == null) return;
-            const float height = 58f;
-            var rect = button.GetComponent<RectTransform>();
-            if (rect == null) return;
-            UIF.At(rect, UIF.TopLeft, new Vector2(x, -810f), new Vector2(width, height));
-            var layout = button.GetComponent<LayoutElement>();
-            if (layout != null)
-            {
-                layout.minWidth = width;
-                layout.preferredWidth = width;
-                layout.flexibleWidth = 0f;
-            }
-        }
-
         private static void LayoutFooterButtons()
         {
-            const float gap = 12f;
-            const float reviveX = 456f;
-            const float blacklistX = 690f;
-            const float reviveMaxWidth = blacklistX - gap - reviveX;
-            if (CloseFooterButton != null)
-            {
-                var itemsTab = GuiTab == ItemsTabIndex;
-                var closeText = CloseFooterButton.GetComponentInChildren<TMP_Text>();
-                if (closeText != null)
-                {
-                    closeText.enableAutoSizing = !itemsTab;
-                    closeText.fontSize = closeText.fontSizeMax;
-                    closeText.overflowMode = itemsTab ? TextOverflowModes.Overflow : TextOverflowModes.Truncate;
-                }
-                var width = itemsTab ? ItemButtonWidth(CloseFooterButton, 144f, 48f) : 260f;
-                PlaceFooterButton(CloseFooterButton, 1148f - width, width);
-            }
-            if (GuiTab == 2 && SaveRoomButton != null && SaveRoomButton.gameObject.activeSelf)
-            {
-                var saveWidth = MeasureFooterButtonWidth(SaveRoomButton, 140f, 320f);
-                PlaceFooterButton(SaveRoomButton, 1148f - 260f - gap - saveWidth, saveWidth);
-            }
-            if (!NetworkServer.activeHost || GuiTab != 1)
-            {
-                // Reset to the original footer slots on every non-player tab, including the room tab.
-                PlaceFooterButton(EliminateAllFooterButton, 32f, 200f);
-                PlaceFooterButton(KickAllFooterButton, 244f, 200f);
-                PlaceFooterButton(RespawnAllFooterButton, reviveX, 200f);
-                PlaceFooterButton(BlacklistFooterButton, blacklistX, 188f);
-                return;
-            }
-            // Keep the established slots for the existing player actions; only the revive action sizes to its label.
-            if (RespawnAllFooterButton != null && RespawnAllFooterButton.gameObject.activeSelf)
-                PlaceFooterButton(RespawnAllFooterButton, reviveX, MeasureFooterButtonWidth(RespawnAllFooterButton, 150f, reviveMaxWidth));
+            // Footer's HLayout owns placement; no manual coordinates, font shrinking or hover overrides.
+        }
+
+        private static float GetFooterActionButtonWidth(UIButton button, string label)
+        {
+            var text = button != null ? button.GetComponentInChildren<TMP_Text>() : null;
+            var footerWidth = GuiFooterRoot != null ? GuiFooterRoot.rect.width : 1100f;
+            var closeWidth = CloseFooterButton != null
+                ? CloseFooterButton.GetComponent<RectTransform>().rect.width
+                : 220f;
+            var available = Mathf.Max(1f, footerWidth - closeWidth - 56f);
+            if (text == null) return Mathf.Min(available, 220f);
+            text.enableAutoSizing = false;
+            text.enableWordWrapping = false;
+            text.overflowMode = TextOverflowModes.Ellipsis;
+            text.text = label ?? string.Empty;
+            var preferred = text.GetPreferredValues(text.text, 3.4028235E+38f, UITheme.ButtonHeight).x;
+            var width = Mathf.Min(available, Mathf.Ceil(preferred + 48f));
+            UIF.LE(button.gameObject, width, UITheme.ButtonHeight);
+            return width;
         }
 
         private static UIButton NativeButton(Transform parent, string name, string label, ButtonStyle style, float x, float y, float width, float height, Action action)
         {
             var button = UIF.Button(parent, name, label, NativeAction(action), style, width, height,
-                new Il2CppSystem.Nullable<GlyphId>(), -1f, -1f);
-            var originalHeight = height;
-            SizeButtonToText(button, ref width, ref height, width);
-            UIF.At(button.GetComponent<RectTransform>(), UIF.TopLeft, new Vector2(x, -(y - (height - originalHeight))), new Vector2(width, height));
+                new GlyphId?(), -1f, -1f);
+            UIF.At(button.GetComponent<RectTransform>(), UIF.TopLeft, new Vector2(x, -y), new Vector2(width, height));
             return button;
         }
 
         private static UIButton NativeButton(Transform parent, string name, string label, ButtonStyle style, float width, float height, Action action)
         {
+            height = UITheme.ButtonHeight;
             var button = UIF.Button(parent, name, label, NativeAction(action), style, width, height,
-                new Il2CppSystem.Nullable<GlyphId>(), -1f, -1f);
-            SizeButtonToText(button, ref width, ref height, NativeContentWidth * 0.36f);
+                new GlyphId?(), -1f, -1f);
             button.GetComponent<RectTransform>().sizeDelta = new Vector2(width, height);
-            UIF.LE(button.gameObject, width, height, 0f, 0f, width, height);
+            UIF.LE(button.gameObject, width, height);
             return button;
         }
 
-        private static Il2CppSystem.Action NativeAction(Action action)
+        private static System.Action NativeAction(Action action)
         {
-            return DelegateSupport.ConvertDelegate<Il2CppSystem.Action>(action);
+            return DelegateSupport.ConvertDelegate<System.Action>(action);
         }
 
-        private static Il2CppSystem.Action<int> NativeIntAction(Action<int> action)
+        private static System.Action<int> NativeIntAction(Action<int> action)
         {
-            return DelegateSupport.ConvertDelegate<Il2CppSystem.Action<int>>(action);
+            return DelegateSupport.ConvertDelegate<System.Action<int>>(action);
         }
 
-        private static Il2CppSystem.Action<bool> NativeBoolAction(Action<bool> action)
+        private static System.Action<bool> NativeBoolAction(Action<bool> action)
         {
-            return DelegateSupport.ConvertDelegate<Il2CppSystem.Action<bool>>(action);
+            return DelegateSupport.ConvertDelegate<System.Action<bool>>(action);
         }
 
-        private static Il2CppSystem.Action<string> NativeStringAction(Action<string> action)
+        private static System.Action<string> NativeStringAction(Action<string> action)
         {
-            return DelegateSupport.ConvertDelegate<Il2CppSystem.Action<string>>(action);
+            return DelegateSupport.ConvertDelegate<System.Action<string>>(action);
         }
 
         private static bool CanHandleNativeBack()
@@ -2676,8 +3251,12 @@ namespace MaydayHostControl
 
             if (nameInput) RoomNameInputField.DeactivateInputField();
             if (capacityInput) CapacityInputField.DeactivateInputField();
+            RoomNameWasFocused = nameInput;
+            CapacityWasFocused = capacityInput;
+            RoomInputBlurRefreshPending = true;
+            if (nameInput) GuiRoomNameInput = RoomNameInputField.text ?? string.Empty;
+            if (capacityInput) PendingCapacityText = new string((CapacityInputField.text ?? string.Empty).Where(char.IsDigit).Take(3).ToArray());
             if (EventSystem.current != null) EventSystem.current.SetSelectedGameObject(null);
-            UpdateRoomSaveButtons();
             return true;
         }
 
@@ -2685,12 +3264,6 @@ namespace MaydayHostControl
         {
             if (Time.frameCount <= SuppressBackThroughFrame) return true;
             if (!CanHandleNativeBack()) return false;
-            if (BlacklistWindow != null)
-            {
-                CloseBlacklistWindow();
-                SuppressBackThroughFrame = Time.frameCount + 1;
-                return true;
-            }
             if (TryEndFocusedRoomInput())
             {
                 SuppressBackThroughFrame = Time.frameCount + 1;
@@ -2706,7 +3279,6 @@ namespace MaydayHostControl
             if (GuiNavButtons != null && GuiTab >= 0 && GuiTab < GuiNavButtons.Length && GuiNavButtons[GuiTab] != null)
             {
                 UIScreen.Select(GuiNavButtons[GuiTab].gameObject);
-                if (GuiNavButtons[GuiTab].Ring != null) GuiNavButtons[GuiTab].Ring.enabled = false;
             }
         }
     }
@@ -2745,13 +3317,14 @@ namespace MaydayHostControl
         }
     }
 
-    [HarmonyPatch(typeof(Il2CppMayday.GameInput), "get_Blocked")]
+    [HarmonyPatch(typeof(Mayday.GameInput), "get_Blocked")]
     internal static class HostControlGameInputBlockPatch
     {
         [HarmonyPostfix]
         private static void Postfix(ref bool __result)
         {
-            if (Plugin.ShouldBlockGameInput) __result = true;
+            try { if (Plugin.ShouldBlockGameInput) __result = true; }
+            catch { }
         }
     }
 
@@ -2759,9 +3332,9 @@ namespace MaydayHostControl
     {
         private const float ViewportHeight = 620f;
         private const string ViewportName = "HostControlCrewViewport";
-        private static readonly FieldInfo CrewListField = AccessTools.Field(typeof(Il2CppMayday.UI.PauseScreen), "crewList");
+        private static readonly FieldInfo CrewListField = AccessTools.Field(typeof(Mayday.UI.PauseScreen), "crewList");
 
-        internal static void Apply(Il2CppMayday.UI.PauseScreen screen)
+        internal static void Apply(Mayday.UI.PauseScreen screen)
         {
             if (screen == null || CrewListField == null) return;
             try
@@ -2830,25 +3403,29 @@ namespace MaydayHostControl
         }
     }
 
-    [HarmonyPatch(typeof(Il2CppMayday.UI.PauseScreen), "Build")]
+    [HarmonyPatch(typeof(Mayday.UI.PauseScreen), "Build")]
     internal static class PauseCrewScrollBuildPatch
     {
         [HarmonyPostfix]
-        private static void Postfix(Il2CppMayday.UI.PauseScreen __instance) => CrewListScrollFix.Apply(__instance);
+        private static void Postfix(Mayday.UI.PauseScreen __instance) => CrewListScrollFix.Apply(__instance);
     }
 
-    [HarmonyPatch(typeof(Il2CppMayday.UI.PauseScreen), "Update")]
+    [HarmonyPatch(typeof(Mayday.UI.PauseScreen), "Update")]
     internal static class PauseCrewScrollUpdatePatch
     {
         [HarmonyPostfix]
-        private static void Postfix(Il2CppMayday.UI.PauseScreen __instance) => CrewListScrollFix.Apply(__instance);
+        private static void Postfix(Mayday.UI.PauseScreen __instance) => CrewListScrollFix.Apply(__instance);
     }
 
     [HarmonyPatch(typeof(MainMenuScreen), "Build")]
     internal static class NativeMainMenuHostEntryPatch
     {
         [HarmonyPostfix]
-        private static void Postfix(MainMenuScreen __instance) => Plugin.InstallMainMenuHostButton(__instance);
+        private static void Postfix(MainMenuScreen __instance)
+        {
+            Plugin.InstallMainMenuHostButton(__instance);
+            Plugin.InstallGroupButtons(__instance);
+        }
     }
 
     [HarmonyPatch(typeof(UIRoot), "HandleBack")]
@@ -2861,11 +3438,11 @@ namespace MaydayHostControl
         }
     }
 
-    [HarmonyPatch(typeof(Il2CppMayday.UI.PauseScreen), "Build")]
+    [HarmonyPatch(typeof(Mayday.UI.PauseScreen), "Build")]
     internal static class NativePauseMenuEntryPatch
     {
         [HarmonyPostfix]
-        private static void Postfix(Il2CppMayday.UI.PauseScreen __instance)
+        private static void Postfix(Mayday.UI.PauseScreen __instance)
         {
             Plugin.InstallPauseMenuButton(__instance);
         }

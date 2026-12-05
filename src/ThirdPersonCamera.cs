@@ -1,11 +1,9 @@
 using BepInEx.Configuration;
-using BepInEx;
-using Il2CppMayday;
-using Il2CppInterop.Runtime.InteropTypes.Arrays;
-using Il2CppMayday.Flight;
-using Il2CppMayday.Airport;
-using Il2CppMayday.Players;
-using Il2CppMayday.UI;
+using Mayday;
+using Mayday.Flight;
+using Mayday.Airport;
+using Mayday.Players;
+using Mayday.UI;
 using System;
 using HarmonyLib;
 using UnityEngine;
@@ -29,7 +27,6 @@ namespace MaydayHostControl
 
         internal static ConfigEntry<string> ThirdPersonKey;
         internal static ConfigEntry<string> ThirdPersonFreeLookKey;
-        internal static ConfigEntry<bool> ThirdPersonFreeLookInvertY;
         internal static ConfigEntry<string> CameraFlyKey;
         internal static ConfigEntry<float> CameraFlySpeed;
         internal static ConfigEntry<bool> CameraFlyPlayerControls;
@@ -51,13 +48,13 @@ namespace MaydayHostControl
         private static bool CameraFlyKeyDown;
         private static bool CameraFlyWasThirdPerson;
         private static PlayerRig CameraFlyRig;
-        private static Il2CppMayday.UI.CrosshairWidget CachedCrosshairWidget;
+        private static Mayday.UI.CrosshairWidget CachedCrosshairWidget;
         private static bool CrosshairDebugState;
         private static RectTransform CrosshairRootFallback;
         private static bool CrosshairDebugLogged;
+        private static Mayday.UI.HudScreen CrosshairHudScreen;
+        private static float NextCrosshairSearchAt;
         private static bool CameraFlyPreviousMotorEnabled = true;
-        private static Vector3 CameraFlyFrozenPosition;
-        private static Quaternion CameraFlyFrozenRotation;
         private static float CameraFlyYaw;
         private static float CameraFlyPitch;
         private static bool ThirdPersonKeyDown;
@@ -170,7 +167,7 @@ namespace MaydayHostControl
             }
             UpdateThirdPersonFreeLookState();
             if (!pressed) return;
-            if (GuiShortcutCapture || GuiVisible || BroadcastChatOpen || GuiClosing) return;
+            if (GuiShortcutCapture || GuiVisible || GuiClosing) return;
             if (!CanUseThirdPerson()) return;
 
             if (!ThirdPersonActive)
@@ -197,7 +194,6 @@ namespace MaydayHostControl
             var root = UIRoot.Instance;
             if (root == null || root.CurrentMode != UIRoot.Mode.Game) return true;
             if (!Application.isFocused) return true;
-            if (root.Covered) return true;
             if (root.TopScreen != null) return true;
             if (root.Pause != null && root.Pause.IsOpen) return true;
             if (root.Console != null && root.Console.IsOpen) return true;
@@ -206,7 +202,7 @@ namespace MaydayHostControl
 
         private static void UpdateThirdPersonFreeLookState()
         {
-            if (!ThirdPersonActive || GuiVisible || BroadcastChatOpen || NativeUiBlocksGameplay())
+            if (!ThirdPersonActive || GuiVisible || NativeUiBlocksGameplay())
             {
                 ThirdPersonFreeLookActive = false;
                 return;
@@ -223,8 +219,8 @@ namespace MaydayHostControl
             if (camera == null) return;
             var target = GetThirdPersonFreeLookTarget();
             var offset = camera.transform.position - target;
-            ThirdPersonFreeLookYaw = Mathf.Atan2(offset.x, offset.z) * Mathf.Rad2Deg;
-            ThirdPersonFreeLookPitch = -Mathf.Asin(Mathf.Clamp(offset.y / Mathf.Max(0.01f, offset.magnitude), -1f, 1f)) * Mathf.Rad2Deg;
+            ThirdPersonFreeLookYaw = Mathf.Atan2(offset.x, offset.z) * 180f / 3.14159265f;
+            ThirdPersonFreeLookPitch = -Mathf.Asin(Mathf.Clamp(offset.y / Mathf.Max(0.01f, offset.magnitude), -1f, 1f)) * 180f / 3.14159265f;
             LogEvent("third-person-freelook", "on");
         }
 
@@ -248,9 +244,8 @@ namespace MaydayHostControl
                 kind == ThirdPersonTargetKind.GroundVehicle ? 5f : 2.8f;
             var delta = ReadThirdPersonMouseDelta();
             var sensitivity = ThirdPersonFreeLookSensitivity != null ? ThirdPersonFreeLookSensitivity.Value : 1.0f;
-            var invertY = ThirdPersonFreeLookInvertY != null && ThirdPersonFreeLookInvertY.Value;
             ThirdPersonFreeLookYaw += delta.x * 0.03f * sensitivity;
-            ThirdPersonFreeLookPitch += (invertY ? delta.y : -delta.y) * 0.03f * sensitivity;
+            ThirdPersonFreeLookPitch += delta.y * 0.03f * sensitivity;
             ThirdPersonFreeLookPitch = Mathf.Clamp(ThirdPersonFreeLookPitch, -80f, 80f);
             var target = GetThirdPersonFreeLookTarget();
             var offset = Quaternion.Euler(ThirdPersonFreeLookPitch, ThirdPersonFreeLookYaw, 0f) * new Vector3(0f, 0f, distance);
@@ -282,7 +277,9 @@ namespace MaydayHostControl
                 if (!EnsureThirdPersonCamera(rig)) throw new InvalidOperationException("camera clone failed");
 
                 Item.LocalThirdPerson = true;
-                if (rig.holdAnchorFP != null) rig.holdAnchorFP.gameObject.SetActive(false);
+                // 注意：不能关 holdAnchorFP。它是第一人称手臂/持物的锚点，关掉之后
+                // 第三人称（以及灵魂出窍）下连手和手里的东西都不显示了。
+                // 第三人称真正要关的是 Avatar 的第一人称模式，那由 SetFirstPerson(false) 负责。
                 if (rig.Avatar != null) rig.Avatar.SetFirstPerson(false);
                 ThirdPersonActive = true;
                 GuiStatus = Loc.T("WC.ThirdPersonOn");
@@ -296,7 +293,7 @@ namespace MaydayHostControl
                 {
                     Item.LocalThirdPerson = ThirdPersonPreviousLocalThirdPerson;
                     if (rig.holdAnchorFP != null) rig.holdAnchorFP.gameObject.SetActive(ThirdPersonPreviousHoldAnchor);
-                    if (rig.Avatar != null) rig.Avatar.SetFirstPerson(true);
+                    if (rig.Avatar != null) rig.Avatar.SetFirstPerson(ThirdPersonPreviousFirstPerson);
                 }
                 catch { }
                 Log?.LogWarning("[MaydayHostControl] third person enable failed: " + e.Message);
@@ -356,7 +353,7 @@ namespace MaydayHostControl
                 {
                     Item.LocalThirdPerson = ThirdPersonPreviousLocalThirdPerson;
                     if (rig.holdAnchorFP != null) rig.holdAnchorFP.gameObject.SetActive(ThirdPersonPreviousHoldAnchor);
-                    if (rig.Avatar != null) rig.Avatar.SetFirstPerson(true);
+                    if (rig.Avatar != null) rig.Avatar.SetFirstPerson(ThirdPersonPreviousFirstPerson);
                 }
             }
             catch (Exception e)
@@ -374,7 +371,7 @@ namespace MaydayHostControl
             CameraFlyKeyDown = down;
             if (CameraFlyActive && !CanUseThirdPerson()) { DisableCameraFly(); return; }
             if (!pressed) return;
-            if (GuiShortcutCapture || GuiVisible || BroadcastChatOpen || GuiClosing) return;
+            if (GuiShortcutCapture || GuiVisible || GuiClosing) return;
             if (!CanUseThirdPerson()) return;
             if (CameraFlyActive) DisableCameraFly(); else EnableCameraFly();
         }
@@ -396,23 +393,19 @@ namespace MaydayHostControl
                 CameraFlyPlayerControls.Value = value;
                 Settings.Save();
             }
-            if (CameraFlyRig != null && CameraFlyRig.Motor != null) CameraFlyRig.Motor.enabled = value && CameraFlyPreviousMotorEnabled;
-            if (CameraFlyRig != null)
-            {
-                CameraFlyFrozenPosition = CameraFlyRig.transform.position;
-                CameraFlyFrozenRotation = CameraFlyRig.transform.rotation;
-            }
+            // 不再需要记录/回写“冻结点位”：灵魂出窍只屏蔽操作输入，角色本身不会被钉住。
+            LogEvent("camera-fly-controls", "on=" + value);
             ShowCameraFlyToast(value ? "WC.CameraFlyControlsOn" : "WC.CameraFlyControlsOff", value ? NotifyKind.Good : NotifyKind.Info);
         }
 
         private static void ShowCameraFlyToast(string key, NotifyKind kind)
         {
-            try { Notify.Local(Loc.T(key), kind, new Il2CppReferenceArray<Il2CppSystem.Object>(0)); } catch { }
+            try { Notify.Local(Loc.T(key), kind, new object[0]); } catch { }
         }
 
         private static void ShowCameraFlyToastText(string text, NotifyKind kind)
         {
-            try { Notify.Local(text, kind, new Il2CppReferenceArray<Il2CppSystem.Object>(0)); } catch { }
+            try { Notify.Local(text, kind, new object[0]); } catch { }
         }
 
         private static void EnableCameraFly()
@@ -428,6 +421,9 @@ namespace MaydayHostControl
             {
                 ThirdPersonRig = rig;
                 ThirdPersonPreviousLocalThirdPerson = Item.LocalThirdPerson;
+                // 与 EnableThirdPersonView 对称：第一/第三人称标记必须成对记录，
+                // 否则退出灵魂出窍时 Avatar 形态会用上一次会话的过期值。
+                ThirdPersonPreviousFirstPerson = !ThirdPersonPreviousLocalThirdPerson;
                 ThirdPersonPreviousHoldAnchor = rig.holdAnchorFP == null || rig.holdAnchorFP.gameObject.activeSelf;
                 if (!EnsureThirdPersonCamera(rig))
                 {
@@ -436,13 +432,12 @@ namespace MaydayHostControl
                     return;
                 }
                 Item.LocalThirdPerson = true;
-                if (rig.holdAnchorFP != null) rig.holdAnchorFP.gameObject.SetActive(false);
+                // 同 EnableThirdPersonView：不要关 holdAnchorFP，否则灵魂出窍时手也不显示。
                 if (rig.Avatar != null) rig.Avatar.SetFirstPerson(false);
             }
-            CameraFlyFrozenPosition = rig.transform.position;
-            CameraFlyFrozenRotation = rig.transform.rotation;
             CameraFlyPreviousMotorEnabled = rig.Motor == null || rig.Motor.enabled;
-            if (rig.Motor != null) rig.Motor.enabled = false;
+            // 不禁用 Motor：PlayerMotor 同时负责 Look/姿态/高度结算，禁掉会连带把同步朝向冻住。
+            // 灵魂出窍期间角色本身不冻结，只是通过 GameInput.Blocked / Move / Look 屏蔽掉玩家操作。
             if (ThirdPersonCamera != null) ThirdPersonCamera.transform.SetPositionAndRotation(startPosition, startRotation);
             var euler = startRotation.eulerAngles;
             CameraFlyYaw = euler.y;
@@ -474,11 +469,16 @@ namespace MaydayHostControl
                 }
 
                 if (rig.Motor != null) rig.Motor.enabled = CameraFlyPreviousMotorEnabled;
-                if (!CameraFlyWasThirdPerson)
+            }
+            if (!CameraFlyWasThirdPerson)
+            {
+                // 即使 rig 已销毁（死亡/重生/切场景）也要清理克隆相机并还原静态开关，
+                // 否则 Item.LocalThirdPerson 会漏成 true，带到下一次进游戏。
+                CleanupThirdPersonCamera(rig);
+                ThirdPersonRig = null;
+                Item.LocalThirdPerson = ThirdPersonPreviousLocalThirdPerson;
+                if (rig != null)
                 {
-                    CleanupThirdPersonCamera(rig);
-                    ThirdPersonRig = null;
-                    Item.LocalThirdPerson = ThirdPersonPreviousLocalThirdPerson;
                     if (rig.holdAnchorFP != null) rig.holdAnchorFP.gameObject.SetActive(ThirdPersonPreviousHoldAnchor);
                     if (rig.Avatar != null) rig.Avatar.SetFirstPerson(ThirdPersonPreviousFirstPerson);
                 }
@@ -497,9 +497,8 @@ namespace MaydayHostControl
             if (camera == null) return;
             var delta = ReadThirdPersonMouseDelta();
             var sensitivity = ThirdPersonFreeLookSensitivity != null ? ThirdPersonFreeLookSensitivity.Value : 1.0f;
-            var invertY = ThirdPersonFreeLookInvertY != null && ThirdPersonFreeLookInvertY.Value;
             CameraFlyYaw += delta.x * 0.03f * sensitivity;
-            CameraFlyPitch += (invertY ? -delta.y : delta.y) * 0.03f * sensitivity;
+            CameraFlyPitch += delta.y * 0.03f * sensitivity;
             CameraFlyPitch = Mathf.Clamp(CameraFlyPitch, -89f, 89f);
             camera.transform.rotation = Quaternion.Euler(CameraFlyPitch, CameraFlyYaw, 0f);
         }
@@ -507,13 +506,13 @@ namespace MaydayHostControl
 
         private static void ApplyCameraFly()
         {
-            if (GuiVisible || BroadcastChatOpen)
+            if (GuiVisible)
             {
                 try
                 {
                     Cursor.lockState = CursorLockMode.None;
                     Cursor.visible = true;
-                    Il2CppMayday.GameInput.LookCaptured = false;
+                    Mayday.GameInput.LookCaptured = false;
                 }
                 catch { }
                 return;
@@ -523,6 +522,8 @@ namespace MaydayHostControl
             // after the fade ends.
             if (GuiClosing || NativeUiBlocksGameplay()) return;
 
+            // 重生/换载具后 PlayerRig 会换实例：继续用旧 rig 的克隆相机会出现“镜头没复位”的错位画面。
+            if (CameraFlyRig != null && PlayerRig.Local != CameraFlyRig) { DisableCameraFly(); return; }
             var camera = ThirdPersonCamera;
             var rig = CameraFlyRig;
             if (camera == null || rig == null) { DisableCameraFly(); return; }
@@ -534,25 +535,23 @@ namespace MaydayHostControl
             }
             catch { }
 
+            // Motor（PlayerMotor）保持启用：PlayerLook 的姿态/朝向结算、以及
+            // PlayerMotor.PublishState -> OwnerSetState / OwnerSetAct 的同步都挂在它下面。
+            var motor = rig.Motor;
+            if (motor != null && !motor.enabled) motor.enabled = true;
             var controls = CameraFlyPlayerControls != null && CameraFlyPlayerControls.Value;
-            if (rig.Motor != null)
-            {
-                var shouldEnable = controls && CameraFlyPreviousMotorEnabled;
-                if (rig.Motor.enabled != shouldEnable) rig.Motor.enabled = shouldEnable;
-            }
 
             if (controls)
             {
-                ApplyCameraFlyLookOnly();
+                // 控制角色模式：相机不再跟随角色（保持灵魂出窍的自由视角），
+                // 只是允许角色移动/转向。视角仍由原生的 PlayerLook 处理。
                 return;
             }
 
-            try
-            {
-                rig.transform.position = CameraFlyFrozenPosition;
-                rig.transform.rotation = CameraFlyFrozenRotation;
-            }
-            catch { }
+            // 不控制角色时也**不冻结角色**：只靠屏蔽输入（GameInput.Move / Look 返回零）让角色收不到指令。
+            // 这样角色仍是正常的站立/待机状态，PlayerLook.Update 照常把 lookYaw/lookPitch 同步出去，
+            // PlayerMotor.Update 照常 PublishState，其他玩家看到的是一个站着的正常角色，
+            // 而不是被每帧回写位姿钉死的木头人。
 
             var delta = ReadThirdPersonMouseDelta();
             CameraFlyYaw += delta.x * 0.06f;
@@ -593,42 +592,6 @@ namespace MaydayHostControl
             return Vector2.ClampMagnitude(delta, 80f);
         }
 
-        internal static void CaptureCurrentCameraPose()
-        {
-            try
-            {
-                var camera = ThirdPersonCamera;
-                var flight = PlaneFlight.Instance;
-                if (camera == null || flight == null)
-                {
-                    GuiStatus = Loc.T("WC.CaptureCameraMissing");
-                    return;
-                }
-                var plane = flight.transform;
-                var localPosition = plane.InverseTransformPoint(camera.transform.position);
-                var localRotation = Quaternion.Inverse(plane.rotation) * camera.transform.rotation;
-                var localEuler = localRotation.eulerAngles;
-                var localForward = plane.InverseTransformDirection(camera.transform.forward);
-                var text = string.Format(System.Globalization.CultureInfo.InvariantCulture,
-                    "worldPos={0:R},{1:R},{2:R}\\nworldEuler={3:R},{4:R},{5:R}\\nlocalPos={6:R},{7:R},{8:R}\\nlocalEuler={9:R},{10:R},{11:R}\\nlocalForward={12:R},{13:R},{14:R}\\n",
-                    camera.transform.position.x, camera.transform.position.y, camera.transform.position.z,
-                    camera.transform.eulerAngles.x, camera.transform.eulerAngles.y, camera.transform.eulerAngles.z,
-                    localPosition.x, localPosition.y, localPosition.z,
-                    localEuler.x, localEuler.y, localEuler.z,
-                    localForward.x, localForward.y, localForward.z);
-                var path = System.IO.Path.Combine(Paths.ConfigPath, "pilot-camera-pose.txt");
-                System.IO.Directory.CreateDirectory(Paths.ConfigPath);
-                System.IO.File.WriteAllText(path, text);
-                LogEvent("pilot-camera-capture", text.Replace("\\n", " "));
-                GuiStatus = Loc.T("WC.CaptureCameraSaved");
-                RebuildContent();
-            }
-            catch (Exception e)
-            {
-                Log?.LogWarning("[MaydayHostControl] capture camera pose failed: " + e.Message);
-            }
-        }
-
         internal static bool HideGameCrosshair
         {
             get
@@ -661,22 +624,33 @@ namespace MaydayHostControl
 
         private static void UpdateCrosshairRoot()
         {
+            // HUD 屏幕换了就丢弃旧缓存；找不到准星时按 2s 退避重试，避免每帧两次全场景搜索。
+            var hudNow = Mayday.UI.HudScreen.Current;
+            if (hudNow != CrosshairHudScreen)
+            {
+                CrosshairHudScreen = hudNow;
+                CachedCrosshairWidget = null;
+                CrosshairRootFallback = null;
+                CrosshairDebugLogged = false;
+                NextCrosshairSearchAt = 0f;
+            }
             if (CachedCrosshairWidget == null)
             {
                 try
                 {
-                    var screen = Il2CppMayday.UI.HudScreen.Current;
+                    var screen = Mayday.UI.HudScreen.Current;
                     if (screen != null)
                     {
-                        var field = typeof(Il2CppMayday.UI.HudScreen).GetField("crosshair", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public);
-                        CachedCrosshairWidget = field != null ? field.GetValue(screen) as Il2CppMayday.UI.CrosshairWidget : null;
+                        var field = typeof(Mayday.UI.HudScreen).GetField("crosshair", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public);
+                        CachedCrosshairWidget = field != null ? field.GetValue(screen) as Mayday.UI.CrosshairWidget : null;
                     }
                 }
                 catch { }
             }
             if (CrosshairRootFallback == null && CachedCrosshairWidget != null) CrosshairRootFallback = CachedCrosshairWidget.Root;
-            if (CrosshairRootFallback == null)
+            if (CrosshairRootFallback == null && Time.unscaledTime >= NextCrosshairSearchAt)
             {
+                NextCrosshairSearchAt = Time.unscaledTime + 2f;
                 try
                 {
                     var named = UnityEngine.GameObject.Find("Crosshair");
@@ -713,7 +687,7 @@ namespace MaydayHostControl
             {
                 Cursor.lockState = CursorLockMode.None;
                 Cursor.visible = true;
-                Il2CppMayday.GameInput.LookCaptured = false;
+                Mayday.GameInput.LookCaptured = false;
             }
             catch { }
         }
@@ -957,47 +931,83 @@ namespace MaydayHostControl
             var rotationToHead = Quaternion.LookRotation(head.position - position, Vector3.up);
             ThirdPersonCamera.transform.SetPositionAndRotation(position, rotationToHead);
         }
-    [HarmonyPatch(typeof(Il2CppMayday.Players.PlayerLook), "Update")]
+
+        // 说明：这里曾经为了“灵魂出窍时角色变木头人”去补丁 PlayerSync.Update 并手动调用
+        // OwnerSetState。反编译确认那条路是错的——PlayerSync.Update 只处理 BOSS 安抚状态，
+        // 与姿态同步无关；姿态/动作同步实际来自 PlayerMotor.Update -> PublishState
+        // （内部调用 OwnerSetState / OwnerSetAct），视角同步来自 PlayerLook.Update -> OwnerSetLook。
+        // 所以只要不屏蔽 PlayerLook.Update，角色就不会再被冻住，无需任何额外补丁。
+    }
+
+    [HarmonyPatch(typeof(Mayday.Players.PlayerLook), "Update")]
     internal static class ThirdPersonFreeLookPatch
     {
         private static bool Prefix()
         {
-            return !Plugin.ThirdPersonFreeLookActive && !Plugin.CameraFlyActive;
+            try
+            {
+                // 第三人称自由视角：按住时才屏蔽，保持原行为。
+                if (Plugin.ThirdPersonFreeLookActive) return false;
+
+                // 灵魂出窍：**绝对不能**屏蔽 PlayerLook.Update。
+                // 它内部会调用 PlayerSync.OwnerSetLook，把 lookYaw/lookPitch 同步给其他玩家；
+                // 屏蔽它等于其他人永远收不到视角更新，角色在他们眼里就是冻死的木头人。
+                // 自由镜头本身由克隆相机驱动，与这里的原生 look 结算互不干扰：
+                //   - 不控制角色时 GameInput.get_Look 被屏蔽，yaw/pitch 不变 -> 姿态冻结但仍在同步；
+                //   - 控制角色时 get_Look 放行，角色正常转向、按朝向移动。
+                return true;
+            }
+            catch { return true; }
         }
     }
 
-    [HarmonyPatch(typeof(Il2CppMayday.GameInput), "get_Blocked")]
+    [HarmonyPatch(typeof(Mayday.GameInput), "get_Blocked")]
     internal static class CameraFlyInputBlockPatch
     {
         private static bool Prefix(ref bool __result)
         {
-            if (!Plugin.CameraFlyActive) return true;
-            if (Plugin.CameraFlyPlayerControls != null && Plugin.CameraFlyPlayerControls.Value) return true;
-            __result = true;
-            return false;
+            try
+            {
+                if (!Plugin.CameraFlyActive) return true;
+                if (Plugin.CameraFlyPlayerControls != null && Plugin.CameraFlyPlayerControls.Value) return true;
+                __result = true;
+                return false;
+            }
+            catch { return true; }
         }
     }
-    [HarmonyPatch(typeof(Il2CppMayday.GameInput), "get_Look")]
+    [HarmonyPatch(typeof(Mayday.GameInput), "get_Look")]
     internal static class CameraFlyLookBlockPatch
     {
         private static bool Prefix(ref Vector2 __result)
         {
-            if (!Plugin.CameraFlyActive || !Plugin.GuiVisible) return true;
-            __result = Vector2.zero;
-            return false;
+            try
+            {
+                if (!Plugin.CameraFlyActive) return true;
+                // 灵魂出窍但"控制角色"开着时，视角输入必须放行，否则角色动不了也转不了。
+                if (Plugin.CameraFlyPlayerControls != null && Plugin.CameraFlyPlayerControls.Value) return true;
+                __result = Vector2.zero;
+                return false;
+            }
+            catch { return true; }
         }
     }
 
-    [HarmonyPatch(typeof(Il2CppMayday.GameInput), "get_Move")]
+    [HarmonyPatch(typeof(Mayday.GameInput), "get_Move")]
     internal static class CameraFlyMoveBlockPatch
     {
         private static bool Prefix(ref Vector2 __result)
         {
-            if (!Plugin.CameraFlyActive || !Plugin.GuiVisible) return true;
-            __result = Vector2.zero;
-            return false;
+            try
+            {
+                if (!Plugin.CameraFlyActive) return true;
+                // 同 Look：控制角色开着时必须让移动输入通过，否则 WASD 完全没用。
+                if (Plugin.CameraFlyPlayerControls != null && Plugin.CameraFlyPlayerControls.Value) return true;
+                __result = Vector2.zero;
+                return false;
+            }
+            catch { return true; }
         }
     }
 
-}
 }

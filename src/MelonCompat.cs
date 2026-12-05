@@ -19,7 +19,6 @@ namespace BepInEx
             }
         }
 
-        internal static string LegacyBepInExConfigPath => Path.Combine(MelonEnvironment.GameRootDirectory, "BepInEx", "config");
     }
 }
 
@@ -47,13 +46,11 @@ namespace BepInEx.Configuration
     {
         private readonly MelonPreferences_Entry<T> _entry;
 
-        internal ConfigEntry(MelonPreferences_Entry<T> entry, bool existedAtBind)
+        internal ConfigEntry(MelonPreferences_Entry<T> entry)
         {
             _entry = entry;
-            ExistedAtBind = existedAtBind;
         }
 
-        internal bool ExistedAtBind { get; }
 
         internal T Value
         {
@@ -76,7 +73,7 @@ namespace BepInEx.Configuration
             var entryId = section + "_" + key;
             var existed = _category.HasEntry(entryId);
             var entry = existed ? _category.GetEntry<T>(entryId) : _category.CreateEntry(entryId, defaultValue, description);
-            return new ConfigEntry<T>(entry, existed);
+            return new ConfigEntry<T>(entry);
         }
 
         internal void Save() => MelonPreferences.Save();
