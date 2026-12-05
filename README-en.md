@@ -1,4 +1,4 @@
-# Better Host Management
+# Better Host Management （Official version supported）
 
 > Host-side enhancement mod for Mayday Airways: room settings, player moderation, reports & blacklist, item and leg tooling — all in one panel.
 
