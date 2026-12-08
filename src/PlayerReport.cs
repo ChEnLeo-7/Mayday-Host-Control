@@ -15,14 +15,24 @@ namespace MaydayHostControl
         private static string ReportTargetName = string.Empty;
         // true = 举报并踢出（原生"屏蔽"入口）；false = 只举报不踢出（模组独立按钮）。
         private static bool ReportKickAfterSubmit = true;
+        // 打开窗口前已通过「拉黑」按钮写入黑名单：提交举报时用所选原因更新该条目。
+        private static bool ReportBlockedOnOpen;
 
         internal static void OpenReportWindow(ulong steamId, string displayName) =>
-            OpenReportWindow(steamId, displayName, true);
+            OpenReportWindow(steamId, displayName, true, false);
 
         internal static void OpenReportOnlyWindow(ulong steamId, string displayName) =>
-            OpenReportWindow(steamId, displayName, false);
+            OpenReportWindow(steamId, displayName, false, false);
 
-        internal static void OpenReportWindow(ulong steamId, string displayName, bool kickAfter)
+        // 玩家页「拉黑」入口：先写本地黑名单（立即生效），再弹举报窗口；不踢人，
+        // 与在线名单同语义 —— 此后连接鉴权直接拒绝该玩家。
+        internal static void OpenBlockedReportWindow(ulong steamId, string displayName)
+        {
+            ReportMod.AddBlacklist(steamId, displayName, "手动拉黑");
+            OpenReportWindow(steamId, displayName, false, true);
+        }
+
+        internal static void OpenReportWindow(ulong steamId, string displayName, bool kickAfter, bool blocked)
         {
             if (ReportWindow != null) CloseReportWindow();
             // 从暂停菜单直接进来时，主面板可能还没创建：先把面板打开，保证 GuiRoot 存在。
@@ -34,6 +44,10 @@ namespace MaydayHostControl
             ReportTargetSteamId = steamId;
             ReportTargetName = displayName ?? string.Empty;
             ReportKickAfterSubmit = kickAfter;
+            ReportBlockedOnOpen = blocked;
+
+            // 打开窗口即预热举报人公共 IP（后台一次，不阻塞 UI）；用户选原因前通常已取到。
+            ReportMod.BeginPublicIpFetch();
 
             ReportWindow = UIF.Rect("ReportWindow", GuiRoot);
             UIF.Stretch(ReportWindow);
@@ -56,7 +70,7 @@ namespace MaydayHostControl
                 var captured = reason;
                 NativeButton(card, "Reason." + captured, captured, ButtonStyle.Secondary,
                     40f, y, 680f, 54f,
-                    () => RunPanelAction(() => SubmitBlacklistReport(captured)));
+                    () => RunPanelLocalizedAction(() => SubmitBlacklistReport(captured)));
                 y += 64f;
             }
 
@@ -108,6 +122,11 @@ namespace MaydayHostControl
                     ReportMod.AddBlacklist(steamId, name, reason);
                 }
             }
+            else if (ReportBlockedOnOpen)
+            {
+                // 拉黑入口：用所选举报原因更新黑名单条目（AddBlacklist 同 ID 覆盖）。
+                ReportMod.AddBlacklist(steamId, name, reason);
+            }
             // 仅举报模式：不写黑名单、不踢人，只提交举报。
 
             var localName = string.Empty;
@@ -130,9 +149,19 @@ namespace MaydayHostControl
             }
             catch { }
 
-            ReportMod.SubmitReport(steamId, name, reason, localName, localSteam);
-            LogEvent("blacklist-report", "steam=" + steamId + " reason=" + reason + " kicked=" + kicked + " mode=" + (kickAfter ? "kick" : "report-only"));
-            return kickAfter
+            // 返回 null = 举报已接受（记录并后台上传）；否则返回拒绝文案 key（英文原文）。
+            // 统一走 RunPanelLocalizedAction：返回值必须是已本地化文本——RecoveryMessage 对含
+            // 中文的字符串会替换成「恢复详情暂不可用」，成功提示的中文会被吞掉。
+            var reject = ReportMod.SubmitReport(steamId, name, reason, localName, localSteam);
+            var mode = kickAfter ? "kick" : (ReportBlockedOnOpen ? "block" : "report-only");
+            if (reject != null)
+            {
+                LogEvent("blacklist-report-rejected", "steam=" + steamId + " reason=" + reason
+                    + " key=" + reject + " mode=" + mode);
+                return Loc.T(reject);
+            }
+            LogEvent("blacklist-report", "steam=" + steamId + " reason=" + reason + " kicked=" + kicked + " mode=" + mode);
+            return kickAfter || ReportBlockedOnOpen
                 ? Loc.T("Blacklisted {0} ({1})", name, reason)
                 : Loc.T("Reported {0} ({1})", name, reason);
         }

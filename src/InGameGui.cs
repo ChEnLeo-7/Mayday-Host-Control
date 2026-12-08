@@ -1991,7 +1991,7 @@ namespace MaydayHostControl
                 MilesInputField.contentType = TMP_InputField.ContentType.IntegerNumber;
                 MilesInputField.onEndEdit.AddListener(value => { PendingMilesText = Digits(value, 9); RefreshRoomSaveButton(); });
 
-                // 游戏性：三项都直接改服务端自己读的静态/难度值，选中立即生效，不需要点保存。
+                // 游戏性：都直接改服务端自己读的静态/难度值，选中立即生效，不需要点保存。
                 var appetiteRow = NewNativeSettingRow(GuiContent, "RoomAppetite", Loc.T("Passenger appetite"), null, 64f);
                 UIF.Selector(appetiteRow, "RoomAppetiteSelector",
                     GameplayTuning.PercentLabels,
@@ -2009,6 +2009,20 @@ namespace MaydayHostControl
                     GameplayTuning.PercentLabels,
                     GameplayTuning.IndexOf(GameplayTuning.SmokerMul),
                     NativeIntAction(GameplayTuning.ApplySmoker), 420f);
+
+                // 引擎推力：直接改服务端 MekPreStep 每步写入的 PowerMul，选中立即生效，会话级。
+                var engineRow = NewNativeSettingRow(GuiContent, "RoomEngineThrust", Loc.T("Engine thrust"), null, 64f);
+                UIF.Selector(engineRow, "RoomEngineThrustSelector",
+                    EngineTuning.PercentLabels,
+                    EngineTuning.IndexOf(EngineTuning.ThrustMul),
+                    NativeIntAction(EngineTuning.ApplyThrust), 420f);
+
+                // 允许绑架（会话级，服务端静态值）：打倒 + 胶带捆 = 淘汰并上人偶，任何人对尸体按/长按 E 原地复活。
+                var kidnapControl = NewNativeSettingRow(GuiContent, "RoomKidnap", Loc.T("Allow kidnapping"), null, 64f);
+                KidnapMod.KidnapToggle = UIF.Toggle(kidnapControl, "RoomKidnapToggle", KidnapMod.AllowKidnap,
+                    NativeBoolAction(KidnapMod.SetAllowKidnap));
+                KidnapMod.KidnapToggle.SetValue(KidnapMod.AllowKidnap, true);
+                ToggleVisual(KidnapMod.KidnapToggle);
             }
 
             // 搜索：调用游戏自己的 Steam 大厅列表接口，看当前有多少房间在列、自己的房间在不在里面。

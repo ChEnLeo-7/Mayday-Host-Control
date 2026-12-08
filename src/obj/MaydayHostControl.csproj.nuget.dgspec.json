@@ -1,17 +1,17 @@
 {
   "format": 1,
   "restore": {
-    "F:\\MayDayMods\\房主管理\\1.2.0\\src\\MaydayHostControl.csproj": {}
+    "F:\\MayDayMods\\房主管理\\1.2.1\\src\\MaydayHostControl.csproj": {}
   },
   "projects": {
-    "F:\\MayDayMods\\房主管理\\1.2.0\\src\\MaydayHostControl.csproj": {
+    "F:\\MayDayMods\\房主管理\\1.2.1\\src\\MaydayHostControl.csproj": {
       "version": "1.0.0",
       "restore": {
-        "projectUniqueName": "F:\\MayDayMods\\房主管理\\1.2.0\\src\\MaydayHostControl.csproj",
+        "projectUniqueName": "F:\\MayDayMods\\房主管理\\1.2.1\\src\\MaydayHostControl.csproj",
         "projectName": "Mayday.HostControl",
-        "projectPath": "F:\\MayDayMods\\房主管理\\1.2.0\\src\\MaydayHostControl.csproj",
+        "projectPath": "F:\\MayDayMods\\房主管理\\1.2.1\\src\\MaydayHostControl.csproj",
         "packagesPath": "C:\\Users\\沐雨\\.nuget\\packages\\",
-        "outputPath": "F:\\MayDayMods\\房主管理\\1.2.0\\src\\obj\\",
+        "outputPath": "F:\\MayDayMods\\房主管理\\1.2.1\\src\\obj\\",
         "projectStyle": "PackageReference",
         "configFilePaths": [
           "C:\\Users\\沐雨\\AppData\\Roaming\\NuGet\\NuGet.Config",
@@ -41,13 +41,13 @@
           "auditLevel": "low",
           "auditMode": "direct"
         },
-        "SdkAnalysisLevel": "10.0.300"
+        "SdkAnalysisLevel": "11.0.100"
       },
       "frameworks": {
         "net472": {
           "framework": "net472",
           "targetAlias": "net472",
-          "runtimeIdentifierGraphPath": "C:\\Program Files\\dotnet\\sdk\\10.0.302\\RuntimeIdentifierGraph.json"
+          "runtimeIdentifierGraphPath": "C:\\Program Files\\dotnet\\sdk\\11.0.100\\RuntimeIdentifierGraph.json"
         }
       }
     }

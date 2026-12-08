@@ -41,8 +41,13 @@ namespace MaydayHostControl
             var text = button.GetComponentInChildren<TMP_Text>();
             if (text != null)
             {
-                text.enableWordWrapping = true;
-                text.overflowMode = TextOverflowModes.Truncate;
+                // 单行显示：关掉折行，长文案自动缩字（保底省略号），避免按钮文字被挤成两行。
+                var fontSizeMax = text.fontSize > 0f ? text.fontSize : UITheme.SizeBody;
+                text.fontSizeMax = fontSizeMax;
+                text.fontSizeMin = Mathf.Min(11f, fontSizeMax);
+                text.enableAutoSizing = true;
+                text.enableWordWrapping = false;
+                text.overflowMode = TextOverflowModes.Ellipsis;
             }
             return button;
         }
@@ -354,6 +359,12 @@ namespace MaydayHostControl
                 PersonText(texts, "Name", displayName, UITheme.SizeBody, UITheme.Ink);
                 PersonText(texts, "State", player == null ? Loc.T("Player is not initialized") : Loc.T(dead ? "Eliminated" : "Alive"), UITheme.SizeSmall, UITheme.InkSoft);
                 var hostTarget = IsLocalHostSteamId(id);
+                // 驾驶舱权限：机长 ↔ 乘务 切换。房主恒为机长（这张卡是远程玩家，房主卡在上面单独渲染、
+                // 没有按钮列，所以这里不用管 hostTarget）；点击结果由 RunPanelAction 弹提示并自动重建卡片。
+                var captain = CockpitAccess.IsCaptain(id);
+                var cockpitAction = CardAction(actions, "Cockpit", captain ? Loc.T("Crew") : Loc.T("Captain"), UITheme.TealDk, Color.white,
+                    () => RunPanelAction(() => CockpitAccess.ToggleBySteamId(id)));
+                cockpitAction.SetInteractable(player != null);
                 if (dead && !hostTarget)
                     CardAction(actions, "Respawn", Loc.T("Respawn"), UITheme.TealDk, Color.white, () => RunPanelAction(() => RespawnManagedPlayer(id)));
                 var tpAction = CardAction(actions, "TP", Loc.T("TP"), UITheme.Teal, Color.white, () => OpenTpWindow(id));
@@ -365,8 +376,12 @@ namespace MaydayHostControl
                 eliminate.SetInteractable(player != null && !dead && !hostTarget);
                 if (!hostTarget)
                 {
-                    // 独立举报按钮：只提交举报，不踢人、不写黑名单。
-                    // 原「举报并拉黑」按钮已移除，黑名单统一在「黑名单管理」里维护。
+                    // 拉黑：立即写入本地黑名单（鉴权补丁据此拒绝其再次连接，与在线名单同语义，不踢人），
+                    // 并弹出举报窗口；提交举报时用所选原因更新黑名单条目。
+                    var block = CardAction(actions, "Block", Loc.T("Ban"), KickRed, Color.white,
+                        () => OpenBlockedReportWindow(id, displayName));
+                    block.SetInteractable(true);
+                    // 独立举报按钮：只提交举报，不踢人、不写黑名单（除非刚从「拉黑」进来）。
                     var reportOnly = CardAction(actions, "ReportOnly", Loc.T("Report"), ReportOrange, Color.white,
                         () => OpenReportOnlyWindow(id, displayName));
                     reportOnly.SetInteractable(true);

@@ -620,16 +620,85 @@ namespace MaydayHostControl
             catch (Exception e) { Plugin.LogEvent("blacklist-native-sync-error", e.GetType().Name + ": " + e.Message); }
         }
 
-        // ---------- IP（只取举报人本机出口 IP） ----------
+        // ---------- IP（举报人出口 IP：优先公共 IP，失败回退 UDP 内网 IP） ----------
 
+        // k780 公共 IP 查询接口（会话内只查一次，取到 result.ip）。
+        private const string PublicIpUrl =
+            "https://sapi.k780.com/?app=ip.local&appkey=10003&sign=b59bc3ef6191eb9f747dd4e83c99f2a4&format=json";
+
+        // 会话缓存：一个会话最多发起一次请求（成功失败都算用过），取到就不再请求。
+        private static volatile string PublicIp;
+        private static volatile bool PublicIpDone;
+        private static bool PublicIpStarted;
+        private static readonly object PublicIpLock = new object();
+        // UDP 回退值（内网 IP），公共 IP 拿不到时用。
         private static string LocalIp = string.Empty;
 
-        internal static string ReporterIp()
+        // 预热：打开举报窗口时后台起一次公共 IP 查询（不阻塞 UI，用户选原因前通常已取到）。
+        internal static void BeginPublicIpFetch()
+        {
+            lock (PublicIpLock)
+            {
+                if (PublicIpStarted) return;
+                PublicIpStarted = true;
+            }
+            try
+            {
+                var thread = new Thread(FetchPublicIp) { IsBackground = true };
+                thread.Start();
+            }
+            catch (Exception e)
+            {
+                PublicIpDone = true;
+                Plugin.LogEvent("report-ip-error", e.GetType().Name + ": " + e.Message);
+            }
+        }
+
+        // 后台线程：请求公共 IP 并缓存；失败只记日志，ReporterIpBlocking 会回退 UDP。
+        private static void FetchPublicIp()
+        {
+            try
+            {
+                string body;
+                int code;
+                // 5 秒超时。裁剪版 Mono 的 HttpWebRequest 走不了 HTTPS（见下方 curl 说明），沿用系统 curl。
+                if (HttpGetText(PublicIpUrl, out body, out code, 5, 5) && !string.IsNullOrEmpty(body))
+                {
+                    var ip = (JObject.Parse(body)["result"] as JObject)?["ip"]?.ToString();
+                    if (!string.IsNullOrWhiteSpace(ip))
+                    {
+                        PublicIp = ip.Trim();
+                        Plugin.LogEvent("report-ip", "public=" + PublicIp);
+                        return;
+                    }
+                    Plugin.LogEvent("report-ip-fallback", "http=" + code + " cause=empty");
+                }
+                else Plugin.LogEvent("report-ip-fallback", "http=" + code + " cause=request");
+            }
+            catch (Exception e)
+            {
+                Plugin.LogEvent("report-ip-error", e.GetType().Name + ": " + e.Message);
+            }
+            finally { PublicIpDone = true; }
+        }
+
+        // 上传线程用（不要在 UI 线程调）：等公共 IP 最多约 6 秒，拿不到就回退 UDP 内网 IP。
+        private static string ReporterIpBlocking()
+        {
+            BeginPublicIpFetch();
+            // 轮询等待而不是 WaitHandle：裁剪版 Mono 下少依赖一个成员就少一个坑。
+            for (var i = 0; i < 60 && !PublicIpDone; i++) Thread.Sleep(100);
+            if (!string.IsNullOrEmpty(PublicIp)) return PublicIp;
+            Plugin.LogEvent("report-ip-fallback", "source=udp");
+            return LocalUdpIp();
+        }
+
+        // 取本机出口 IP：连一个 UDP 目标，不真正发包（得到的是内网 IP，仅作回退）。
+        private static string LocalUdpIp()
         {
             if (!string.IsNullOrEmpty(LocalIp)) return LocalIp;
             try
             {
-                // 取本机出口 IP：连一个 UDP 目标，不真正发包。
                 using (var socket = new System.Net.Sockets.Socket(
                     System.Net.Sockets.AddressFamily.InterNetwork,
                     System.Net.Sockets.SocketType.Dgram,
@@ -647,45 +716,74 @@ namespace MaydayHostControl
 
         // ---------- 举报 ----------
 
-        internal static void SubmitReport(ulong targetSteamId, string targetName, string reason,
+        // 提交一份举报：先做去重/冷却判定，通过后才组装 JSON 并启动后台上传。
+        // 返回 null = 已接受；否则返回拒绝提示的 locale key（英文原文，交由界面翻译显示），
+        // 此时不写本地留档、不启动上传线程 —— 一份举报最多上传一次。
+        internal static string SubmitReport(ulong targetSteamId, string targetName, string reason,
             string reporterName, ulong reporterSteamId)
         {
-            var report = new JObject
+            // 1) 去重 + 60 分钟冷却：见 ReportDedup（blacklist\report-submitted.json）。
+            var reject = ReportDedup.TryRecord(reporterSteamId, targetSteamId, reason);
+            if (reject != null)
             {
-                ["举报原因"] = reason,
-                ["被举报人"] = new JObject
-                {
-                    ["昵称"] = targetName ?? string.Empty,
-                    ["steamid"] = targetSteamId.ToString(),
-                    ["ip"] = ""
-                },
-                ["举报人"] = new JObject
-                {
-                    ["昵称"] = reporterName ?? string.Empty,
-                    ["steamid"] = reporterSteamId.ToString(),
-                    ["ip"] = ReporterIp()
-                },
-                ["模组版本"] = Plugin.Version,
-                ["时间"] = DateTime.UtcNow.ToString("O")
-            };
-            var body = report.ToString(Formatting.Indented);
-            var target = targetSteamId.ToString();
-
-            // 本地留档，便于排查/补传。
-            LocalStamp = DateTime.UtcNow.ToString("yyyyMMddHHmmss");
-            try
-            {
-                Directory.CreateDirectory(ReportDir);
-                var local = Path.Combine(ReportDir, target + "-" + LocalStamp + ".json");
-                File.WriteAllText(local, body, new UTF8Encoding(false));
+                Plugin.LogEvent("report-rejected", "key=" + reject + " target=" + targetSteamId
+                    + " reporter=" + reporterSteamId + " reason=" + reason);
+                return reject;
             }
-            catch (Exception e) { Plugin.LogEvent("report-local-error", e.Message); }
 
-            var thread = new Thread(() => UploadReport(target, body)) { IsBackground = true };
+            // 2) 组装 JSON 要等公共 IP（后台最长约 6 秒），全部放后台线程，绝不卡 UI。
+            var stamp = DateTime.UtcNow.ToString("yyyyMMddHHmmss");
+            var thread = new Thread(() => BuildAndUploadReport(targetSteamId, targetName, reason,
+                reporterName, reporterSteamId, stamp)) { IsBackground = true };
             thread.Start();
+            return null;
         }
 
-        private static void UploadReport(string targetSteamId, string body)
+        // 后台线程：解析举报人 IP → 组装 JSON → 本地留档 → 上传 S3。
+        private static void BuildAndUploadReport(ulong targetSteamId, string targetName, string reason,
+            string reporterName, ulong reporterSteamId, string stamp)
+        {
+            try
+            {
+                var report = new JObject
+                {
+                    ["举报原因"] = reason,
+                    ["被举报人"] = new JObject
+                    {
+                        ["昵称"] = targetName ?? string.Empty,
+                        ["steamid"] = targetSteamId.ToString(),
+                        ["ip"] = ""
+                    },
+                    ["举报人"] = new JObject
+                    {
+                        ["昵称"] = reporterName ?? string.Empty,
+                        ["steamid"] = reporterSteamId.ToString(),
+                        ["ip"] = ReporterIpBlocking()
+                    },
+                    ["模组版本"] = Plugin.Version,
+                    ["时间"] = DateTime.UtcNow.ToString("O")
+                };
+                var body = report.ToString(Formatting.Indented);
+                var target = targetSteamId.ToString();
+
+                // 本地留档，便于排查/补传。
+                try
+                {
+                    Directory.CreateDirectory(ReportDir);
+                    var local = Path.Combine(ReportDir, target + "-" + stamp + ".json");
+                    File.WriteAllText(local, body, new UTF8Encoding(false));
+                }
+                catch (Exception e) { Plugin.LogEvent("report-local-error", e.Message); }
+
+                UploadReport(target, body, stamp);
+            }
+            catch (Exception e)
+            {
+                Plugin.LogEvent("report-submit-error", e.GetType().Name + ": " + e.Message);
+            }
+        }
+
+        private static void UploadReport(string targetSteamId, string body, string stamp)
         {
             try
             {
@@ -700,7 +798,7 @@ namespace MaydayHostControl
                     // 上传成功：删掉本地留档。
                     try
                     {
-                        var local = Path.Combine(ReportDir, targetSteamId + "-" + LocalStamp + ".json");
+                        var local = Path.Combine(ReportDir, targetSteamId + "-" + stamp + ".json");
                         if (File.Exists(local)) File.Delete(local);
                     }
                     catch { }
@@ -717,9 +815,6 @@ namespace MaydayHostControl
                 Plugin.LogEvent("report-upload-error", e.GetType().Name + ": " + e.Message);
             }
         }
-
-        // 上次举报的本地文件名时间戳（用于上传成功后精确删除对应文件）。
-        private static string LocalStamp;
 
         // 补传：扫描 blacklist\report 下所有未上传的举报文件，逐个尝试上传。
         // 每次上传后用 HEAD 校验对象是否真的存在：
@@ -941,6 +1036,13 @@ namespace MaydayHostControl
         // 同样走 system curl：游戏内 HttpWebRequest 的 TLS 不可用。
         internal static bool HttpGetText(string url, out string body, out int httpCode)
         {
+            return HttpGetText(url, out body, out httpCode, 20, 8);
+        }
+
+        // 同上，可指定超时（秒）：公共 IP 查询要求约 5 秒内返回，不能让后台线程干等。
+        internal static bool HttpGetText(string url, out string body, out int httpCode,
+            int maxTimeSeconds, int connectTimeoutSeconds)
+        {
             body = string.Empty;
             httpCode = 0;
             var tag = Guid.NewGuid().ToString("N");
@@ -949,7 +1051,8 @@ namespace MaydayHostControl
             var errOut = Path.Combine(TempDir, "gh-" + tag + ".err");
             try
             {
-                var args = "--silent --show-error --location --max-time 20 --connect-timeout 8 " +
+                var args = "--silent --show-error --location --max-time " + maxTimeSeconds +
+                           " --connect-timeout " + connectTimeoutSeconds + " " +
                            "-H \"User-Agent: MaydayHostControl/" + Plugin.Version + "\" " +
                            "-H \"Accept: application/vnd.github+json\" " +
                            "-D \"" + headOut + "\" --stderr \"" + errOut + "\" " +
@@ -1132,6 +1235,26 @@ namespace MaydayHostControl
             {
                 Plugin.LogEvent("s3-get-error", key + " " + e.GetType().Name + ": " + e.Message);
                 return null;
+            }
+        }
+
+        // ---------- 连接鉴权拒绝 ----------
+        // 本地黑名单 + 在线黑名单命中时，让游戏自己的鉴权走原生「已屏蔽」拒绝路径：
+        // MaydayAuthenticator.OnAuthRequest → CrewModeration.IsBanned(result) → Reject("kickban.err.banned")。
+        // （游戏不读我们的 blacklist.json，在线名单更是只有模组自己知道，所以必须在这里并入。）
+        [HarmonyPatch(typeof(Mayday.CrewModeration), "IsBanned")]
+        internal static class BlacklistAuthPatch
+        {
+            private static void Postfix(ulong steamId, ref bool __result)
+            {
+                if (__result) return;
+                try
+                {
+                    if (!IsBlacklisted(steamId)) return;
+                    __result = true;
+                    Plugin.LogEvent("blacklist-reject", "steam=" + steamId);
+                }
+                catch (Exception e) { Plugin.LogEvent("blacklist-reject-error", e.Message); }
             }
         }
     }

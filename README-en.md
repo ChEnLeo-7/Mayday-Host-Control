@@ -1,8 +1,8 @@
-# Better Host Management （Official version supported）
+# Better Host Management
 
 > Host-side enhancement mod for Mayday Airways: room settings, player moderation, reports & blacklist, item and leg tooling — all in one panel.
 
-![version](https://img.shields.io/badge/version-1.2.0-1f6feb)
+![version](https://img.shields.io/badge/version-1.2.1-1f6feb)
 ![game](https://img.shields.io/badge/game-Mayday%20Airways-0ea5e9)
 ![loader](https://img.shields.io/badge/MelonLoader-0.7.x-8b5cf6)
 ![license](https://img.shields.io/badge/license-MIT-22c55e)
@@ -11,8 +11,24 @@
 
 ---
 
+## What's new in 1.2.1
+
+- **Player-list buttons**: card action text now auto-shrinks with an ellipsis instead of wrapping onto two lines.
+- **Ban button**: a new **Ban** action on each player card writes the player into the local blacklist immediately and opens the report window with the chosen reason.
+- **Blacklist enforcement**: players listed locally or in the synced list are now rejected on join with the native "banned" message.
+- **Report dedupe**: the same report is uploaded only once; within 60 minutes one reporter may report the same target only once (changing the reason does not reset it).
+- **Reporter public IP**: the IP recorded in a report is fetched from a public-IP service, falling back to the local address if that fails.
+- **Engine thrust**: a new gameplay option with ten steps (50% / 100% / 150% / 200% / 300% / 400% / 600% / 800% / 1000% / 1500%); above 200%, overspeed-induced failures such as cabin tearing are disabled automatically.
+- **Allow kidnapping**: a gameplay toggle; when enabled a downed player can be taped up (vanilla elimination plus a "(player name)" doll held by the captor), pressing `E` on the tied player unties and revives them in place; if thrown out of the plane or further than 100 m away they are rescued inside the cabin within 30 seconds; tying also works inside the cabin; turning the toggle off releases everyone.
+- **Big white message broadcast**: press `\` to open the input box, Enter sends a big white message to everyone (visible even to players without this mod); all game input is blocked while typing, `Esc` closes the box.
+- **Cockpit permission**: every player defaults to *crew* and cannot fly the plane; the **Captain / Crew** button on the player card toggles the permission (the host is always the captain); without permission the cockpit seat, buttons, ignition and flight inputs are denied, with a big white message "You don't have permission to fly the plane" (once per player every 15 seconds).
+- **Locales**: grown to 435 keys across 11 languages.
+
+---
+
 ## Table of contents
 
+- [What's new in 1.2.1](#whats-new-in-121)
 - [Features](#features)
 - [Installation](#installation)
 - [Usage](#usage)
@@ -45,13 +61,17 @@
 | Passenger appetite | 25% / 50% / 100% / 150% | Scales how often passengers order food and drinks (`pax.request`) |
 | Toilet frequency | 25% / 50% / 100% / 150% | Scales how fast passenger bladders fill (`pax.bladder`) |
 | Passenger smokers | 25% / 50% / 100% / 150% | Scales the number of simultaneous smokers (1 / 2 slots) |
+| Engine thrust | 50% / 100% / 150% / 200% / 300% / 400% / 600% / 800% / 1000% / 1500% | Scales the plane's engine thrust; above 200% the overspeed failures such as cabin tearing are turned off |
+| Allow kidnapping | Off / On | Tape up a downed player, press `E` to untie and revive in place; automatic cabin rescue when off the plane |
 
 100% is the vanilla value. Changes only take effect on the host (server side).
 
 ### Players
 
 - Real nicknames, avatars and SteamIDs, with the **host pinned to the top**
-- Per player: teleport, view profile, add friend, report
+- Per player: teleport, view profile, add friend, ban, report
+- **Ban**: writes the player into the local blacklist immediately and opens the report window
+- **Captain / Crew**: toggles the player's cockpit permission (defaults to crew, who cannot fly; the host is always the captain)
 - Bulk actions: bring everyone to the host, kick everyone
 - Report window: pick a reason (cheating / room bombing / griefing with noise / trolling); choose report-only or report-and-ban
 - Blacklist manager: list, add, remove, source tags (local / synced / local & synced), manual sync trigger
@@ -62,6 +82,8 @@
 - The synced list is published by the server to `blacklist\online-blacklist.json`; fetched on launch and checked every minute
 - Listed players are rejected when they try to join; entries you remove are remembered so the server will not push them back
 - Reports are archived locally first and then uploaded; failed uploads are retried every 30 seconds
+- Report dedupe: the same report is uploaded once; one reporter may hit the same target only once per 60 minutes
+- The reporter's IP comes from a public-IP service (falling back to the local address)
 
 ### Tools
 
@@ -112,7 +134,7 @@ Press **F8** to open the panel (rebindable under Settings → Input settings). I
 | Tab | Contents |
 | --- | --- |
 | Overview | Flight and room status, limit consistency |
-| Players | Player list, teleport, reports, blacklist manager |
+| Players | Player list, teleport, ban, reports, blacklist manager, captain permission |
 | Room | Room name, limit, visibility, gameplay tuning, money and miles, Steam room search |
 | Items | Item browser |
 | Settings | Host permissions, revival, language, hotkeys, update check |
@@ -128,6 +150,7 @@ Press **F8** to open the panel (rebindable under Settings → Input settings). I
 | `J` | Switch between "drive camera" and "drive character" while in free camera | Yes |
 | `G` | Force autopilot | Yes |
 | `K` | Hide HUD | Yes |
+| `\` | Type a big white message | No |
 
 While in free camera the character **accepts no input**, yet its pose and actions keep syncing to other players; the camera can be flown with WASD + mouse and first-person arms are hidden.
 
@@ -164,7 +187,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\package.ps1 `
   -Game "D:\Program Files\steam\steamapps\common\Mayday Airways"
 ```
 
-Output: `dist\Mayday-Host-Control-1.2.0.maydaymod`
+Output: `dist\Mayday-Host-Control-1.2.1.maydaymod`
 
 > Save all `.ps1` files as **UTF-8 with BOM**; otherwise Windows PowerShell 5.1 parses them as GBK and mangles non-ASCII text.
 
@@ -191,6 +214,12 @@ src/
 ├─ LobbySearch.cs          Steam room search
 ├─ LobbyListFilter.cs      Locked-room filter
 ├─ GameplayTuning.cs       Gameplay presets (appetite / toilet / smokers)
+├─ EngineTuning.cs         Engine thrust steps and overspeed-failure gates
+├─ KidnapMod.cs            Kidnapping: tie / untie / cabin rescue
+├─ BigTextBroadcast.cs     Big white message input
+├─ CockpitAccess.cs        Cockpit permission (captain / crew)
+├─ PauseBanHook.cs         Intercepts the vanilla Ban action into the mod's report/ban flow
+├─ ReportDedup.cs          Report dedupe and the 60-minute cooldown
 ├─ Localization.cs         Locale loading
 ├─ Locales/                11 languages
 └─ ZipExtract.cs           Minimal zip reader used by the auto-updater

@@ -12,7 +12,7 @@ using HarmonyLib;
 using Mirror;
 using UnityEngine;
 
-[assembly: MelonInfo(typeof(MaydayHostControl.Plugin), "更好的房主管理", "1.2.0", "Mayday Host Control")]
+[assembly: MelonInfo(typeof(MaydayHostControl.Plugin), "更好的房主管理", "1.2.1", "Mayday Host Control")]
 
 namespace MaydayHostControl
 {
@@ -20,7 +20,7 @@ namespace MaydayHostControl
     {
         public const string Guid = "local.mayday.hostcontrol";
         public const string Name = "更好的房主管理";
-        public const string Version = "1.2.0";
+        public const string Version = "1.2.1";
 
         internal static ManualLogSource Log;
         internal static bool DebugLoggingEnabled = false;
