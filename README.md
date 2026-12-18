@@ -1,5 +1,7 @@
 # 更好的房主管理 · Better Host Management
 
+## 自26.12.18起暂时停止维护，目前可用
+
 > Mayday Airways 的房主增强模组：房间设置、玩家管理、举报黑名单、物品与航段工具，全部收在一个面板里。
 
 ![version](https://img.shields.io/badge/version-1.2.2-1f6feb)
