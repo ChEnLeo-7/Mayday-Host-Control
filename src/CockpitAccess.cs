@@ -12,8 +12,9 @@ namespace MaydayHostControl
     /// <summary>
     /// 「驾驶舱权限」（只装在房主机器上，全部拦截都在服务端命令里做，客户端无需安装）。
     ///
-    /// 规则：房主永远是机长；其他玩家默认是乘务（无权限），由房主在玩家卡片上点「机长」按钮授予，
-    /// 再点一下（此时显示「乘务」）收回。名单是会话级的，不落盘，房间启动/停止时清空。
+    /// 规则：所有玩家默认是乘务（无权限，Captains 空即人人被拦）；房主开房时被播种为默认机长，
+    /// 之后与普通玩家一样只看名单——房主点自己卡片上的按钮也会降为乘务（自己同样会被拦），再点一次变回机长。
+    /// 名单是会话级的，不落盘，房间启动/停止时清空；下一局开房时重新把房主播种为默认机长。
     ///
     /// 乘务（无权限）玩家会被服务端拦下，直接跳过原命令（return false）：
     ///   1) 无法坐 / 把人从驾驶舱座椅上拽下来（PilotSeat，含正副驾驶位）；
@@ -29,6 +30,16 @@ namespace MaydayHostControl
     {
         /// <summary>被授予机长的玩家（SteamId 集合）。会话级，房间启动/停止时清空。</summary>
         private static readonly HashSet<ulong> Captains = new HashSet<ulong>();
+
+        /// <summary>
+        /// 房主播种状态：0 = 还没播种。房主默认机长的实现方式 = 把房主 steamId 放进 Captains：
+        /// 服务端启动时播种一次（CockpitAccessLifecyclePatch），没播上（房主身份未就绪）则在第一次
+        /// IsCaptain / Toggle 时惰性补播。播种必须先于任何 Toggle——否则第一次点「收回」会被误判成
+        /// 「不在名单」而执行授予。这里不依赖「卡片渲染先于点击」这个时序：渲染路径（IsCaptain）
+        /// 和点击路径（ToggleBySteamId）开头都会各自调 EnsureHostSeeded，谁先到谁播种，另一方读到已播种状态。
+        /// Clear() 会把它清零，从而下一局开房时重新播种（恢复房主默认机长）。
+        /// </summary>
+        private static ulong SeededHostSteamId;
 
         /// <summary>拒绝日志限流：同一个玩家同一种来源 3 秒内只记一条，避免按住按键刷屏。</summary>
         private static readonly Dictionary<string, float> LastDenyAt = new Dictionary<string, float>();
@@ -49,42 +60,112 @@ namespace MaydayHostControl
         private static readonly FieldInfo InteractorPlayerField =
             AccessTools.Field(typeof(PlayerInteractor), "player");
 
-        /// <summary>房间启动/停止时清空机长名单（会话级，不落盘）。</summary>
+        /// <summary>房间启动/停止时清空机长名单（会话级，不落盘）。播种状态一并清零，下次开房重新播种。</summary>
         internal static void Clear()
         {
             Captains.Clear();
+            SeededHostSteamId = 0UL;
             LastDenyAt.Clear();
             LastNoticeAt.Clear();
         }
 
-        /// <summary>服务端判断：这个玩家能不能操作驾驶舱（房主永远能）。</summary>
+        /// <summary>
+        /// 把房主播种为默认机长（幂等）。服务端启动时显式调一次；调不到/没播上时由
+        /// IsCaptain、ToggleBySteamId 开头的 EnsureHostSeeded 惰性兜底。
+        /// </summary>
+        internal static void SeedHost()
+        {
+            EnsureHostSeeded();
+        }
+
+        /// <summary>还没播种且服务端已启动时，把房主 steamId 放进 Captains（= 房主默认机长）。</summary>
+        private static void EnsureHostSeeded()
+        {
+            if (SeededHostSteamId != 0UL) return;
+            if (!NetworkServer.active) return; // 没在开房：名单无意义，等开房后再播
+            var hostId = ResolveHostSteamId();
+            if (hostId == 0UL) return; // 房主身份还没就绪，留到下一次判断时再播种
+            SeededHostSteamId = hostId;
+            Captains.Add(hostId);
+            Plugin.LogEvent("cockpit", "cockpit-host-seeded steam=" + hostId);
+        }
+
+        /// <summary>
+        /// 取房主的 SteamId：优先房主 PlayerNet（IsHostPlayer 匹配）的 NetworkSteamId，
+        /// 取不到退回 Steam 客户端——本 mod 只装在房主机器上，SteamUser.GetSteamID() 就是房主自己
+        /// （与 PlayerCards.LocalHostSteamIdSafe 同款兜底，保证两边取到同一个 id）。
+        /// </summary>
+        private static ulong ResolveHostSteamId()
+        {
+            try
+            {
+                var all = PlayerNet.All;
+                if (all != null)
+                {
+                    for (var i = 0; i < all.Count; i++)
+                    {
+                        var p = all[i];
+                        if (p != null && IsHostPlayer(p) && p.NetworkSteamId != 0UL) return p.NetworkSteamId;
+                    }
+                }
+            }
+            catch
+            {
+                // 取不到就走 Steam 客户端兜底。
+            }
+
+            try
+            {
+                var sid = Steamworks.SteamUser.GetSteamID();
+                return sid.IsValid() ? sid.m_SteamID : 0UL;
+            }
+            catch
+            {
+                return 0UL;
+            }
+        }
+
+        /// <summary>
+        /// 玩家的判定用 SteamId：优先 PlayerNet.NetworkSteamId；房主对象偶尔还是 0（profile 未同步），
+        /// 此时用 Steam 客户端兜底（本 mod 只装在房主机器上，取到的就是房主 id）。
+        /// 非房主的 0 视为无效（占位连接），直接判无权限。
+        /// internal：ShopAccess（购物 / 升级权限）复用同一套解析，保证按钮与扣款拦截判定一致。
+        /// </summary>
+        internal static ulong EffectiveSteamId(PlayerNet player)
+        {
+            if (player.NetworkSteamId != 0UL) return player.NetworkSteamId;
+            return IsHostPlayer(player) ? ResolveHostSteamId() : 0UL;
+        }
+
+        /// <summary>服务端判断：这个玩家能不能操作驾驶舱（房主不再恒真，与普通玩家一样只看名单）。</summary>
         internal static bool IsCaptain(PlayerNet player)
         {
             if (player == null) return false;
-            if (IsHostPlayer(player)) return true;
-            var steamId = player.NetworkSteamId;
-            return steamId != 0 && Captains.Contains(steamId);
+            var steamId = EffectiveSteamId(player);
+            if (steamId == 0UL) return false;
+            EnsureHostSeeded();
+            return Captains.Contains(steamId);
         }
 
-        /// <summary>面板卡片用：按 SteamId 判断（房主卡片本身没有按钮，这里仍兜底判房主）。</summary>
+        /// <summary>面板卡片用：按 SteamId 判断（房主不再恒真，房主卡片上的按钮可以把房主降为乘务）。</summary>
         internal static bool IsCaptain(ulong steamId)
         {
             if (steamId == 0) return false;
-            var player = FindPlayer(steamId);
-            if (player != null && IsHostPlayer(player)) return true;
+            EnsureHostSeeded();
             return Captains.Contains(steamId);
         }
 
         /// <summary>
         /// 玩家卡片按钮：机长 ↔ 乘务 切换，返回给 RunPanelAction 的提示文案。
-        /// 房主恒有机限，不参与切换（房主卡片本来也没有这个按钮）。
+        /// 房主也参与切换：默认机长，点一下降为乘务（房主自己之后同样会被拦、弹 15 秒大字），
+        /// 再点一次变回机长。开头先播种，保证第一次点击看到的一定是「默认机长」而不是「不在名单」。
         /// </summary>
         internal static string ToggleBySteamId(ulong steamId)
         {
             if (!NetworkServer.active) return Loc.T("Only available when hosting a room");
             if (steamId == 0) return Loc.T("Player is no longer online");
+            EnsureHostSeeded();
             var player = FindPlayer(steamId);
-            if (player != null && IsHostPlayer(player)) return Loc.T("Host always has cockpit access");
             var name = player != null && !string.IsNullOrWhiteSpace(player.DisplayName)
                 ? player.DisplayName
                 : steamId.ToString();
@@ -174,7 +255,11 @@ namespace MaydayHostControl
                 LastNoticeAt[steamId] = now;
                 var state = Mayday.GameState.Instance;
                 if (state == null) return;
-                state.ServerBigMessage(DeniedNoticeKey, DeniedNoticeSeconds, Array.Empty<string>());
+                // 原生大字在【客户端】用游戏自己的语言包解析 key，模组 key 不在其中会原样显示英文原文；
+                // 改为发送前先用模组语言包（跟随游戏语言）翻译好，客户端查不到就原样显示译文。
+                var text = Loc.T(DeniedNoticeKey);
+                if (Mayday.Loc.Has(text)) state.ServerBigMessage("{0}", DeniedNoticeSeconds, new[] { text });
+                else state.ServerBigMessage(text, DeniedNoticeSeconds, Array.Empty<string>());
                 Plugin.LogEvent("cockpit", "cockpit-notice steam=" + steamId);
             }
             catch
@@ -200,8 +285,8 @@ namespace MaydayHostControl
             }
         }
 
-        /// <summary>按 SteamId 找在线玩家（PlayerNet.All 遍历；GetLivePlayer 是别的类的 private 方法，用不了）。</summary>
-        private static PlayerNet FindPlayer(ulong steamId)
+        /// <summary>按 SteamId 找在线玩家（PlayerNet.All 遍历；GetLivePlayer 是别的类的 private 方法，用不了）。internal：ShopAccess 复用。</summary>
+        internal static PlayerNet FindPlayer(ulong steamId)
         {
             try
             {
@@ -287,22 +372,22 @@ namespace MaydayHostControl
     [HarmonyPatch]
     internal static class CockpitFlightGatePatch
     {
-        /// <summary>返回 true 表示拒绝（跳过原命令）。</summary>
-        private static bool Denied(NetworkConnectionToClient sender, string source, string detail)
+        /// <summary>Harmony 前缀契约：返回 true = 放行执行原命令，false = 拦截跳过原命令。</summary>
+        private static bool Allowed(NetworkConnectionToClient sender, string source, string detail)
         {
             try
             {
                 var player = CockpitAccess.PlayerOfSender(sender);
                 // 解析不到玩家就放行：原命令自己会忽略（SenderPlayer 判空/判死）。
-                if (player == null || CockpitAccess.IsCaptain(player)) return false;
+                if (player == null || CockpitAccess.IsCaptain(player)) return true;
 
                 CockpitAccess.Deny(player, source, detail);
-                return true;
+                return false;
             }
             catch (Exception ex)
             {
                 Plugin.LogEvent("cockpit", source + " gate failed, allowing original: " + ex);
-                return false;
+                return true;
             }
         }
 
@@ -310,21 +395,21 @@ namespace MaydayHostControl
         [HarmonyPatch(typeof(PlaneFlight), "UserCode_CmdPilotInput__SByte__SByte__SByte__SByte__Byte__NetworkConnectionToClient")]
         private static bool PilotInputPrefix(NetworkConnectionToClient sender, byte flags)
         {
-            return Denied(sender, "pilot-input", "flags=" + flags);
+            return Allowed(sender, "pilot-input", "flags=" + flags);
         }
 
         [HarmonyPrefix]
         [HarmonyPatch(typeof(PlaneFlight), "UserCode_CmdSetThrottles__Byte__NetworkConnectionToClient")]
         private static bool ThrottlesPrefix(NetworkConnectionToClient sender, byte value)
         {
-            return Denied(sender, "throttles", "value=" + value);
+            return Allowed(sender, "throttles", "value=" + value);
         }
 
         [HarmonyPrefix]
         [HarmonyPatch(typeof(PlaneFlight), "UserCode_CmdPilotAction__Byte__NetworkConnectionToClient")]
         private static bool PilotActionPrefix(NetworkConnectionToClient sender, byte action)
         {
-            return Denied(sender, "pilot-action", "action=" + action);
+            return Allowed(sender, "pilot-action", "action=" + action);
         }
     }
 
@@ -339,6 +424,9 @@ namespace MaydayHostControl
         private static void StartedPostfix()
         {
             CockpitAccess.Clear();
+            // 开房即把房主播种为默认机长；此刻房主 PlayerNet 未必已生成，SeedHost 播不上时
+            // 由第一次 IsCaptain / Toggle 的惰性 EnsureHostSeeded 补播（见 SeededHostSteamId 注释）。
+            CockpitAccess.SeedHost();
             Plugin.LogEvent("cockpit", "cockpit-roster cleared on server start");
         }
 

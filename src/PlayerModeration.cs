@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using Mayday;
 using Mirror;
@@ -20,6 +21,105 @@ namespace MaydayHostControl
             var local = NetworkServer.localConnection;
             var host = local != null && local.identity != null ? local.identity.GetComponent<PlayerNet>() : null;
             return host != null && host.SteamId == steamId ? host : null;
+        }
+
+        // ── 踢出 + 5 分钟临时拒连 ───────────────────────────────────────────────────
+        // 被踢玩家的 SteamId → 解禁时刻（Time.unscaledTime 基准）。会话级、不落盘：
+        // 过期后 IsTempKickBlocked 返回 false 并顺手清理，自动放行。按 SteamId 而不是 netId ——
+        // 连接鉴权时（MaydayAuthenticator.OnAuthRequest）手上只有 SteamId，与原生 IsBanned 同一把钥匙。
+        private static readonly Dictionary<ulong, float> TempKickUntil = new Dictionary<ulong, float>();
+        // 5 分钟：TempKickSeconds 以秒计，配合 unscaledTime 使用。
+        private const float TempKickSeconds = 300f;
+
+        // 5 分钟临时拒连判定（挂在原生 IsBanned 的鉴权补丁上，与本地/在线黑名单同一处）。
+        // 判定过程中顺带清理过期项：过期即放行，不落盘、不残留。
+        internal static bool IsTempKickBlocked(ulong steamId)
+        {
+            if (steamId == 0 || TempKickUntil.Count == 0) return false;
+            var now = Time.unscaledTime;
+            List<ulong> expired = null;
+            foreach (var pair in TempKickUntil)
+            {
+                if (now < pair.Value) continue;
+                if (expired == null) expired = new List<ulong>();
+                expired.Add(pair.Key);
+            }
+            if (expired != null)
+                for (var i = 0; i < expired.Count; i++) TempKickUntil.Remove(expired[i]);
+            return TempKickUntil.TryGetValue(steamId, out var until) && now < until;
+        }
+
+        // 卡片「踢出」：强制断开该玩家，并把他放进 5 分钟临时拒连名单（IsBanned 鉴权补丁据此拒绝重连）。
+        private static string KickManagedPlayer(ulong steamId)
+        {
+            if (!NetworkServer.activeHost) return Loc.T("Only available when hosting a room");
+            var player = GetLivePlayer(steamId);
+            if (player == null) return Loc.T("Player is no longer online");
+            var name = player.DisplayName;
+            var conn = player.connectionToClient;
+            var connId = conn != null ? conn.connectionId : -1;
+            var disconnected = false;
+            try
+            {
+                // 先登记再断开：原生 Kick 只是排期，0.3 秒后才真正 Disconnect，
+                // 这段空档里的重连必须已经落在拒连名单上，否则会钻空子。
+                TempKickUntil[steamId] = Time.unscaledTime + TempKickSeconds;
+                if (Mayday.CrewModeration.Kick(player)) disconnected = true;
+                // 已在原生踢出/封禁队列里：等它断开即可，不再重复操作。
+                else if (Mayday.CrewModeration.IsLeaving(player)) disconnected = true;
+                // 与批量踢出同一条通道：直接断底层连接（立即生效，无 0.3 秒延迟）。
+                else if (conn != null) { conn.Disconnect(); disconnected = true; }
+            }
+            catch (Exception e)
+            {
+                LogEvent("kick-error", "steam=" + steamId + " error=" + e.Message);
+            }
+            if (!disconnected)
+            {
+                // 没断成就不该把人关在门外：撤销临时拒连，避免只封不踢。
+                TempKickUntil.Remove(steamId);
+                LogEvent("kick-fail", "steam=" + steamId + " name=" + name);
+                return Loc.T("Failed to kick {0}", name);
+            }
+            LogEvent("kick", "steam=" + steamId + " name=" + name + " conn=" + connId + " blockedSeconds=300");
+            return Loc.T("Kicked {0}; cannot rejoin for 5 minutes", name);
+        }
+
+        // ── 拉黑即断开 ─────────────────────────────────────────────────────────────
+        // OpenBlockedReportWindow 记下的断开结果，提交举报时据此向房主确认「已断开 / 本就离线」。
+        internal const int DisconnectPending = 0;   // 还没处理
+        internal const int DisconnectDone = 1;      // 本模组已强制断开
+        internal const int DisconnectOffline = 2;   // 拉黑时该玩家已经离线/已断开
+        internal const int DisconnectFailed = 3;    // 断开失败
+
+        // 强制断开一个玩家的连接（不写黑名单、不进 5 分钟名单）。
+        // 拉黑入口与举报提交共用；返回 DisconnectOffline 表示「本来就已经断了」。
+        internal static int DisconnectManagedPlayer(ulong steamId)
+        {
+            if (!NetworkServer.activeHost || steamId == 0) return DisconnectFailed;
+            var player = GetLivePlayer(steamId);
+            if (player == null) return DisconnectOffline;
+            try
+            {
+                // 优先走原生 Kick：会先给对方「你已被踢出」的提示，0.3 秒后断开。
+                if (Mayday.CrewModeration.Kick(player))
+                {
+                    LogEvent("ban-disconnect", "steam=" + steamId + " name=" + player.DisplayName + " via=native-kick");
+                    return DisconnectDone;
+                }
+                // 原生排期失败（连接已关/已在队列）→ 直接断底层连接兜底。
+                if (player.connectionToClient != null)
+                {
+                    player.connectionToClient.Disconnect();
+                    LogEvent("ban-disconnect", "steam=" + steamId + " name=" + player.DisplayName + " via=disconnect");
+                    return DisconnectDone;
+                }
+            }
+            catch (Exception e)
+            {
+                LogEvent("ban-disconnect-error", "steam=" + steamId + " error=" + e.Message);
+            }
+            return DisconnectFailed;
         }
 
         private static bool IsPlayerEliminated(PlayerNet player) => player != null && player.IsDead;
@@ -127,7 +227,8 @@ namespace MaydayHostControl
         private static string EliminateManagedPlayer(ulong steamId)
         {
             if (!NetworkServer.activeHost) return Loc.T("Only available when hosting a room");
-            if (IsLocalHostSteamId(steamId)) return Loc.T("You cannot eliminate the host");
+            // 用户明确要求房主可以淘汰自己：去掉原来的 IsLocalHostSteamId 拦截。
+            // 房主死后由房主卡的 Respawn 按钮 / 面板的复活按钮（HostImmediateRevive）回来。
             var player = GetLivePlayer(steamId);
             if (player == null) return Loc.T("Player is no longer online");
             if (player.IsDead) return Loc.T("Player is already eliminated");
@@ -201,10 +302,17 @@ namespace MaydayHostControl
         private static string RespawnManagedPlayer(ulong steamId)
         {
             if (!NetworkServer.activeHost) return Loc.T("Only available when hosting a room");
-            if (IsLocalHostSteamId(steamId)) return Loc.T("You cannot eliminate the host");
             var player = GetLivePlayer(steamId);
             if (player == null) return Loc.T("Player is no longer online");
             if (!player.IsDead) return Loc.T("Player is already alive");
+            if (IsLocalHostSteamId(steamId))
+            {
+                // 房主自我重生：下面的通用路径要拿「活着的房主」当复活锚点（host.IsDead 时锚不了），
+                // 所以房主走专用复活——释放座位 + 按阶段取出生点（ReviveHostImmediately）。
+                // Pending 正常由 InGameGui 每帧的 Tick 置位，这里直接置位再调，不依赖 GUI 是否在跑。
+                HostImmediateRevivePending = true;
+                return ReviveHostImmediately();
+            }
             var local = NetworkServer.localConnection;
             var host = local != null && local.identity != null ? local.identity.GetComponent<PlayerNet>() : null;
             if (host == null) return Loc.T("Player is not initialized");

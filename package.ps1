@@ -11,7 +11,9 @@ if ($LASTEXITCODE -ne 0) { throw 'Verification failed' }
 
 # The package name follows manifest.json, so bumping the version never leaves a stale file name.
 $manifestPath = Join-Path $root 'manifest.json'
-$manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
+# PS5.1 的 Get-Content -Raw 无 -Encoding 会按 ANSI 读无 BOM 的 UTF-8 中文清单（与 verify.ps1 同款问题）。
+$manifestText = [System.IO.File]::ReadAllText($manifestPath, (New-Object System.Text.UTF8Encoding($false)))
+$manifest = ConvertFrom-Json -InputObject $manifestText
 $version = [string]$manifest.version
 if ([string]::IsNullOrWhiteSpace($version)) { throw "manifest.json has no version: $manifestPath" }
 $packageName = "Mayday-Host-Control-$version"

@@ -260,7 +260,13 @@ namespace MaydayHostControl
 
         private static string CurrentPlayerSignature()
         {
-            return string.Join("|", Online.OrderBy(x => x.Key.connectionId).Select(x =>
+            // 房主也要进签名：否则房主死亡/复活不会触发重建，房主卡上的 Respawn/Eliminate 按钮会停留在旧状态
+            // （Online 里没有房主，只靠远程玩家变化时机才刷新）。
+            var host = LocalHostPlayer();
+            var hostPart = host != null
+                ? host.NetworkSteamId + ":" + (IsPlayerEliminated(host) ? "dead" : "alive")
+                : "nohost";
+            return hostPart + "|" + string.Join("|", Online.OrderBy(x => x.Key.connectionId).Select(x =>
             {
                 var player = GetLivePlayer(x.Value.SteamId);
                 return x.Value.SteamId + ":" + x.Value.Name + ":" + (player == null ? "pending" : IsPlayerEliminated(player).ToString());
@@ -324,11 +330,38 @@ namespace MaydayHostControl
             {
                 var hostCard = PersonCard(GuiContent, "PlayerCard.host." + hostSteamId, out _, out _);
                 AddSteamAvatar(hostCard, hostSteamId, hostName, PlayerAvatars, 48f);
-                PersonColumns(hostCard, out var hostTexts, out _);
+                PersonColumns(hostCard, out var hostTexts, out var hostActions);
                 PersonText(hostTexts, "Name", hostName + "  " + Loc.T("(Host)"), UITheme.SizeBody, UITheme.Ink);
                 var hostDead = hostSelf != null && IsPlayerEliminated(hostSelf);
                 PersonText(hostTexts, "State", hostSelf == null ? Loc.T("Player is not initialized")
                     : Loc.T(hostDead ? "Eliminated" : "Alive"), UITheme.SizeSmall, UITheme.InkSoft);
+
+                // 房主自己的操作列：原来房主卡没有按钮列（连权限按钮都没有），现在补齐与普通卡同一套
+                // 语义的按钮。权限按钮——房主默认机长，点一下降为乘务（房主自己之后也会被拦、弹大字），
+                // 再点变回机长；点击结果由 RunPanelAction 弹提示并自动重建卡片。
+                var hostCaptain = CockpitAccess.IsCaptain(hostSteamId);
+                var hostCockpit = CardAction(hostActions, "Cockpit", hostCaptain ? Loc.T("Crew") : Loc.T("Captain"), UITheme.TealDk, Color.white,
+                    () => RunPanelAction(() => CockpitAccess.ToggleBySteamId(hostSteamId)));
+                hostCockpit.SetInteractable(true);
+                // 购物 / 升级权限：禁止 ↔ 允许 切换（一个按钮同时管商店买物资与技能树升级飞机）。
+                // 默认人人可买，点一下把目标加入禁止名单；按钮文字显示点击后的目标状态（与机长按钮同款语义）。
+                var hostShopBlocked = ShopAccess.IsBlocked(hostSteamId);
+                var hostShop = CardAction(hostActions, "ShopBlock", hostShopBlocked ? Loc.T("Allow purchases") : Loc.T("Block purchases"), UITheme.Orange, Color.white,
+                    () => RunPanelAction(() => ShopAccess.ToggleBySteamId(hostSteamId)));
+                hostShop.SetInteractable(true);
+                // 房主死后可自我重生（RespawnManagedPlayer 里房主走专用复活路径）。
+                if (hostDead)
+                    CardAction(hostActions, "Respawn", Loc.T("Respawn"), UITheme.TealDk, Color.white,
+                        () => RunPanelAction(() => RespawnManagedPlayer(hostSteamId)));
+                var hostTp = CardAction(hostActions, "TP", Loc.T("TP"), UITheme.Teal, Color.white, () => OpenTpWindow(hostSteamId));
+                hostTp.SetInteractable(hostSelf != null && !hostDead);
+                CardAction(hostActions, "SteamProfile", Loc.T("Steam profile"), FriendBlue, Color.white,
+                    () => RunPanelAction(() => OpenSteamProfile(hostSteamId)));
+                // 淘汰按钮：用户明确要求房主能淘汰自己，照做（死后用上面的 Respawn 或面板的复活按钮回来）。
+                var hostEliminate = CardAction(hostActions, "Eliminate", Loc.T("Eliminate"), EliminateYellow, UITheme.Ink,
+                    () => RunPanelAction(() => EliminateManagedPlayer(hostSteamId)));
+                hostEliminate.SetInteractable(hostSelf != null && !hostDead);
+                // 拉黑 / 举报 / 加好友仍然不给房主（不能举报、拉黑自己，见下面循环里的 hostTarget 跳过）。
             }
 
             if (onlinePlayers.Length == 0 && !showHost)
@@ -359,13 +392,19 @@ namespace MaydayHostControl
                 PersonText(texts, "Name", displayName, UITheme.SizeBody, UITheme.Ink);
                 PersonText(texts, "State", player == null ? Loc.T("Player is not initialized") : Loc.T(dead ? "Eliminated" : "Alive"), UITheme.SizeSmall, UITheme.InkSoft);
                 var hostTarget = IsLocalHostSteamId(id);
-                // 驾驶舱权限：机长 ↔ 乘务 切换。房主恒为机长（这张卡是远程玩家，房主卡在上面单独渲染、
-                // 没有按钮列，所以这里不用管 hostTarget）；点击结果由 RunPanelAction 弹提示并自动重建卡片。
+                // 驾驶舱权限：机长 ↔ 乘务 切换。房主卡在上面单独渲染、有同一套按钮；这里的 hostTarget
+                // 只剩「跳过好友/拉黑/举报」两个用途（不能举报、拉黑自己）。点击结果由 RunPanelAction 弹提示并自动重建卡片。
                 var captain = CockpitAccess.IsCaptain(id);
                 var cockpitAction = CardAction(actions, "Cockpit", captain ? Loc.T("Crew") : Loc.T("Captain"), UITheme.TealDk, Color.white,
                     () => RunPanelAction(() => CockpitAccess.ToggleBySteamId(id)));
                 cockpitAction.SetInteractable(player != null);
-                if (dead && !hostTarget)
+                // 购物 / 升级权限：禁止 ↔ 允许 切换（一个按钮同时管商店买物资与技能树升级飞机）。
+                // 默认人人可买，点一下把目标加入禁止名单；按钮文字显示点击后的目标状态（与机长按钮同款语义）。
+                var shopBlocked = ShopAccess.IsBlocked(id);
+                var shopAction = CardAction(actions, "ShopBlock", shopBlocked ? Loc.T("Allow purchases") : Loc.T("Block purchases"), UITheme.Orange, Color.white,
+                    () => RunPanelAction(() => ShopAccess.ToggleBySteamId(id)));
+                shopAction.SetInteractable(player != null);
+                if (dead)
                     CardAction(actions, "Respawn", Loc.T("Respawn"), UITheme.TealDk, Color.white, () => RunPanelAction(() => RespawnManagedPlayer(id)));
                 var tpAction = CardAction(actions, "TP", Loc.T("TP"), UITheme.Teal, Color.white, () => OpenTpWindow(id));
                 tpAction.SetInteractable(player != null && !dead);
@@ -373,11 +412,17 @@ namespace MaydayHostControl
                 if (!hostTarget && !IsSteamFriend(id))
                     CardAction(actions, "AddFriend", Loc.T("Add friend"), FriendBlue, Color.white, () => RunPanelAction(() => AddSteamFriend(id)));
                 var eliminate = CardAction(actions, "Eliminate", Loc.T("Eliminate"), EliminateYellow, UITheme.Ink, () => RunPanelAction(() => EliminateManagedPlayer(id)));
-                eliminate.SetInteractable(player != null && !dead && !hostTarget);
+                eliminate.SetInteractable(player != null && !dead);
                 if (!hostTarget)
                 {
-                    // 拉黑：立即写入本地黑名单（鉴权补丁据此拒绝其再次连接，与在线名单同语义，不踢人），
-                    // 并弹出举报窗口；提交举报时用所选原因更新黑名单条目。
+                    // 踢出：强制断开该玩家（原生 Kick → 底层 Disconnect 兜底），并把他放进 5 分钟
+                    // 临时拒连名单 —— 与黑名单拒连同一个 IsBanned 鉴权补丁拦截，按 SteamId 判定、过期自动放行。
+                    var kick = CardAction(actions, "Kick", Loc.T("Kick"), KickRed, Color.white,
+                        () => RunPanelLocalizedAction(() => KickManagedPlayer(id)));
+                    kick.SetInteractable(player != null);
+                    // 拉黑：立即写入本地黑名单（鉴权补丁据此拒绝其再次连接，与在线名单同语义），
+                    // 同时强制断开其连接（若已断开则记录状态，提交举报时向房主确认），并弹出举报窗口；
+                    // 提交举报时用所选原因更新黑名单条目。
                     var block = CardAction(actions, "Block", Loc.T("Ban"), KickRed, Color.white,
                         () => OpenBlockedReportWindow(id, displayName));
                     block.SetInteractable(true);

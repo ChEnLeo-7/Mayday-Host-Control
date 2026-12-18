@@ -14,9 +14,9 @@ if ($LASTEXITCODE -ne 0) { throw 'Release build failed' }
 
 $src = Join-Path $root 'src'
 $all = (Get-ChildItem $src -Filter *.cs -File | ForEach-Object { [System.IO.File]::ReadAllText($_.FullName, (New-Object System.Text.UTF8Encoding($false))) }) -join "`n"
-$plugin = Get-Content -LiteralPath (Join-Path $src 'Plugin.cs') -Raw
-$gui = Get-Content -LiteralPath (Join-Path $src 'InGameGui.cs') -Raw
-$manifest = Get-Content -LiteralPath (Join-Path $root 'manifest.json') -Raw | ConvertFrom-Json
+$plugin = [System.IO.File]::ReadAllText((Join-Path $src 'Plugin.cs'), (New-Object System.Text.UTF8Encoding($false)))
+$gui = [System.IO.File]::ReadAllText((Join-Path $src 'InGameGui.cs'), (New-Object System.Text.UTF8Encoding($false)))
+$manifest = ConvertFrom-Json -InputObject ([System.IO.File]::ReadAllText((Join-Path $root 'manifest.json'), (New-Object System.Text.UTF8Encoding($false))))
 
 # 1) 不得残留任何 IL2CPP 绑定
 if ([regex]::IsMatch($all, 'Il2Cpp')) { throw 'Il2Cpp 绑定残留：Mono 运行时上会直接加载失败' }
@@ -52,7 +52,7 @@ foreach ($need in @('ApplyCapacityBeforeListen', 'PreStartServer', 'PreStartHost
 }
 
 # 4c) 房间列表过滤必须存在；握手补丁必须不存在（目标类型在正式版里没有）
-if (-not (Get-ChildItem (Join-Path $src '*.cs') | Where-Object { (Get-Content $_.FullName -Raw).Contains('LobbyListFilter') })) {
+if (-not (Get-ChildItem (Join-Path $src '*.cs') | Where-Object { ([System.IO.File]::ReadAllText($_.FullName, (New-Object System.Text.UTF8Encoding($false)))).Contains('LobbyListFilter') })) {
     throw '缺少房间列表过滤'
 }
 if ($plugin -match 'class\s+HandshakeVersionPatch') { throw '握手补丁必须移除：目标类型 Mayday.Net.NetVersion 不存在' }

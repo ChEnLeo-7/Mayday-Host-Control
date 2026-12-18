@@ -63,8 +63,19 @@ $hash = (Get-FileHash $dll -Algorithm SHA256).Hash
 Write-Host ("OK  {0}  ({1:N0} bytes)  SHA256={2}" -f $dll, (Get-Item $dll).Length, $hash)
 
 if ($Deploy) {
+    # 游戏内 MelonLoader 0.7.3 实际加载的是包内 `Mods\` 子目录里的 DLL：
+    #   MelonLoader\Latest.log: Melon Assembly loaded: '.\Mods\MaydayPkg.mayday-host-control\Mods\Mayday.HostControl.dll'
+    # （该目录结构来自 package.ps1 产出的 .maydaymod：manifest.json + Mods/<dll>，
+    #   由 Mayday.PackageManager 导入到 Mods\MaydayPkg.<id>\ 下。）
+    # 只放一份：包根若再留一份同名 DLL，会被扫描成两个同名 mod（双份初始化）。
     $pkg = Join-Path $Game 'Mods\MaydayPkg.mayday-host-control'
-    New-Item -ItemType Directory -Force -Path $pkg | Out-Null
-    Copy-Item $dll (Join-Path $pkg 'Mayday.HostControl.dll') -Force
-    Write-Host "deployed -> $pkg"
+    $pkgMods = Join-Path $pkg 'Mods'
+    New-Item -ItemType Directory -Force -Path $pkgMods | Out-Null
+    Copy-Item $dll (Join-Path $pkgMods 'Mayday.HostControl.dll') -Force
+    $stray = Join-Path $pkg 'Mayday.HostControl.dll'
+    if (Test-Path $stray) { Remove-Item $stray -Force }
+    # 同步包元数据：包内 manifest.json 版本陈旧会让 PackageManager 显示错误版本。
+    $manifestSrc = Join-Path (Split-Path -Parent $src) 'manifest.json'
+    if (Test-Path $manifestSrc) { Copy-Item $manifestSrc (Join-Path $pkg 'manifest.json') -Force }
+    Write-Host "deployed -> $pkgMods"
 }

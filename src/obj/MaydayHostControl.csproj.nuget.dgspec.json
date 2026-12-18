@@ -1,17 +1,17 @@
 {
   "format": 1,
   "restore": {
-    "F:\\MayDayMods\\房主管理\\1.2.1\\src\\MaydayHostControl.csproj": {}
+    "F:\\MayDayMods\\房主管理\\1.2.2\\src\\MaydayHostControl.csproj": {}
   },
   "projects": {
-    "F:\\MayDayMods\\房主管理\\1.2.1\\src\\MaydayHostControl.csproj": {
+    "F:\\MayDayMods\\房主管理\\1.2.2\\src\\MaydayHostControl.csproj": {
       "version": "1.0.0",
       "restore": {
-        "projectUniqueName": "F:\\MayDayMods\\房主管理\\1.2.1\\src\\MaydayHostControl.csproj",
+        "projectUniqueName": "F:\\MayDayMods\\房主管理\\1.2.2\\src\\MaydayHostControl.csproj",
         "projectName": "Mayday.HostControl",
-        "projectPath": "F:\\MayDayMods\\房主管理\\1.2.1\\src\\MaydayHostControl.csproj",
+        "projectPath": "F:\\MayDayMods\\房主管理\\1.2.2\\src\\MaydayHostControl.csproj",
         "packagesPath": "C:\\Users\\沐雨\\.nuget\\packages\\",
-        "outputPath": "F:\\MayDayMods\\房主管理\\1.2.1\\src\\obj\\",
+        "outputPath": "F:\\MayDayMods\\房主管理\\1.2.2\\src\\obj\\",
         "projectStyle": "PackageReference",
         "configFilePaths": [
           "C:\\Users\\沐雨\\AppData\\Roaming\\NuGet\\NuGet.Config",

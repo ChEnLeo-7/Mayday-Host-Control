@@ -683,7 +683,8 @@ namespace MaydayHostControl
         }
 
         // 上传线程用（不要在 UI 线程调）：等公共 IP 最多约 6 秒，拿不到就回退 UDP 内网 IP。
-        private static string ReporterIpBlocking()
+        // internal：PlayerRegistry 首次注册也复用这条取 IP 的链路，不另实现一遍。
+        internal static string ReporterIpBlocking()
         {
             BeginPublicIpFetch();
             // 轮询等待而不是 WaitHandle：裁剪版 Mono 下少依赖一个成员就少一个坑。
@@ -946,12 +947,18 @@ namespace MaydayHostControl
         // 同上，额外返回 HTTP 状态码（从 --dump-header 写出的响应头里解析）。
         // 裁剪版 Mono 读不到 stdout，但 -D 能把响应头落盘，这是唯一能在游戏内拿到状态码的路子。
         private static int CurlS3Code(string method, string key, string bodyFile, out string responseBody, out int httpCode)
+            => CurlS3Code(S3Bucket, method, key, bodyFile, out responseBody, out httpCode);
+
+        // 桶参数化版本：举报/在线名单继续用 blacklist 桶，玩家注册（PlayerRegistry）走 players 桶。
+        // 桶名只参与 URL 拼接；curl --aws-sigv4 的签名串不含桶，签名不受影响。
+        private static int CurlS3Code(string bucket, string method, string key, string bodyFile,
+            out string responseBody, out int httpCode)
         {
             responseBody = string.Empty;
             httpCode = 0;
             var ak = DecodeSecret(AkCipher);
             var sk = DecodeSecret(SkCipher);
-            var url = S3Endpoint + "/" + S3Bucket + "/" + key;
+            var url = S3Endpoint + "/" + bucket + "/" + key;
             var stamp = Guid.NewGuid().ToString("N");
             var bodyOut = Path.Combine(TempDir, stamp + ".body");
             var headOut = Path.Combine(TempDir, stamp + ".hdr");
@@ -1138,7 +1145,67 @@ namespace MaydayHostControl
             }
         }
 
-        private static bool S3Put(string key, string body)
+        // 从自有 S3 桶按对象 key 下载二进制文件（更新源 mods/Mayday-Host-Control/）。
+        // 同样只能走 curl --aws-sigv4（手写 SigV4 在雨云网关反复 SignatureDoesNotMatch）。
+        internal static bool S3Download(string bucket, string key, string destPath, out int httpCode, out long bytes)
+        {
+            httpCode = 0;
+            bytes = 0;
+            var ak = DecodeSecret(AkCipher);
+            var sk = DecodeSecret(SkCipher);
+            var url = S3Endpoint + "/" + bucket + "/" + key;
+            var stamp = Guid.NewGuid().ToString("N");
+            var headOut = Path.Combine(TempDir, stamp + ".hdr");
+            var errOut = Path.Combine(TempDir, stamp + ".err");
+            try
+            {
+                var dir = Path.GetDirectoryName(destPath);
+                if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+                var args = new StringBuilder();
+                args.Append("-sS --max-time 300 --connect-timeout 10 ");
+                args.Append("-o \"").Append(destPath).Append("\" ");
+                args.Append("-D \"").Append(headOut).Append("\" ");
+                args.Append("--stderr \"").Append(errOut).Append("\" ");
+                args.Append("--aws-sigv4 \"aws:amz:").Append(S3Region).Append(":s3\" ");
+                args.Append("--user \"").Append(ak).Append(':').Append(sk).Append("\" ");
+                args.Append('"').Append(url).Append('"');
+                var psi = new System.Diagnostics.ProcessStartInfo
+                {
+                    FileName = CurlPath,
+                    Arguments = args.ToString(),
+                    UseShellExecute = false,
+                    CreateNoWindow = true
+                };
+                var p = System.Diagnostics.Process.Start(psi);
+                if (p == null) return false;
+                p.WaitForExit();
+                httpCode = ParseStatusCode(headOut);
+                if (File.Exists(destPath)) bytes = new FileInfo(destPath).Length;
+                if (httpCode == 0 || bytes <= 0)
+                {
+                    var err = string.Empty;
+                    try { if (File.Exists(errOut)) err = File.ReadAllText(errOut, new UTF8Encoding(false)).Trim(); } catch { }
+                    Plugin.LogEvent("s3-download-error", "key=" + bucket + "/" + key + " code=" + httpCode + " bytes=" + bytes + " err=" + err);
+                }
+                return httpCode >= 200 && httpCode < 300 && bytes > 0;
+            }
+            catch (Exception e)
+            {
+                Plugin.LogEvent("s3-download-error", "key=" + bucket + "/" + key + " " + e.GetType().Name + ": " + e.Message);
+                return false;
+            }
+            finally
+            {
+                try { File.Delete(headOut); } catch { }
+                try { File.Delete(errOut); } catch { }
+            }
+        }
+
+        private static bool S3Put(string key, string body) => S3Put(S3Bucket, key, body, "report");
+
+        // 桶参数化 + 日志前缀：players 注册传 ("players", …, "players") → 记 players-s3-ok / players-s3-error。
+        // 成功判据不变：PUT 后 HEAD 校验对象真的存在才算成功。（internal 供 PlayerRegistry 跨类调用）
+        internal static bool S3Put(string bucket, string key, string body, string logTag)
         {
             string file = null;
             try
@@ -1147,17 +1214,17 @@ namespace MaydayHostControl
                 File.WriteAllText(file, body ?? string.Empty, new UTF8Encoding(false));
 
                 // 第 1 步：PUT 上传（不看返回值）
-                CurlS3Code("PUT", key, file, out _);
+                CurlS3Code(bucket, "PUT", key, file, out _, out _);
 
                 // 第 2 步：HEAD 校验对象是否存在 —— 这才是真正的成功判据
-                var exists = S3CheckExists(key);
-                if (exists) Plugin.LogEvent("report-s3-ok", "PUT+HEAD " + key + " exists=True");
-                else Plugin.LogEvent("report-s3-error", "PUT+HEAD " + key + " exists=False (上传失败)");
+                var exists = S3CheckExists(bucket, key);
+                if (exists) Plugin.LogEvent(logTag + "-s3-ok", "PUT+HEAD " + key + " exists=True");
+                else Plugin.LogEvent(logTag + "-s3-error", "PUT+HEAD " + key + " exists=False (上传失败)");
                 return exists;
             }
             catch (Exception e)
             {
-                Plugin.LogEvent("report-s3-error", "PUT " + key + " " + e.GetType().Name + ": " + e.Message);
+                Plugin.LogEvent(logTag + "-s3-error", "PUT " + key + " " + e.GetType().Name + ": " + e.Message);
                 return false;
             }
             finally
@@ -1168,13 +1235,16 @@ namespace MaydayHostControl
 
         // 用 curl -I（HEAD）检查对象是否存在：200 = 存在。
         // 状态码读不到时，改看响应正文是否为空/是否含错误码（HEAD 成功时正文为空）。
-        private static bool S3CheckExists(string key)
+        private static bool S3CheckExists(string key) => S3CheckExists(S3Bucket, key);
+
+        // 桶参数化版本（PlayerRegistry 校验 players/players.json 用）。
+        private static bool S3CheckExists(string bucket, string key)
         {
             try
             {
                 var ak = DecodeSecret(AkCipher);
                 var sk = DecodeSecret(SkCipher);
-                var url = S3Endpoint + "/" + S3Bucket + "/" + key;
+                var url = S3Endpoint + "/" + bucket + "/" + key;
                 var bodyOut = Path.Combine(TempDir, Guid.NewGuid().ToString("N") + ".head");
                 var args = "-s -I --max-time 20 -o \"" + bodyOut + "\" --aws-sigv4 \"aws:amz:" + S3Region + ":s3\" --user \""
                     + ak + ":" + sk + "\" \"" + url + "\"";
@@ -1209,6 +1279,69 @@ namespace MaydayHostControl
 
         private static bool S3Exists(string key) => S3CheckExists(key);
 
+        // 探测桶本身是否存在（HEAD <endpoint>/<bucket>，不带对象键）：
+        //   200 = 存在且有列目录权限；403 = 桶存在但没 ListBucket 权限（也算存在，PUT 仍可能成功）；
+        //   404 = 桶还没建。PlayerRegistry 先探测再写，缺桶时记 players-bucket-missing 并等下局重试。
+        internal static bool S3BucketExists(string bucket)
+        {
+            try
+            {
+                var ak = DecodeSecret(AkCipher);
+                var sk = DecodeSecret(SkCipher);
+                var url = S3Endpoint + "/" + bucket;
+                var bodyOut = Path.Combine(TempDir, Guid.NewGuid().ToString("N") + ".head");
+                var args = "-s -I --max-time 20 -o \"" + bodyOut + "\" --aws-sigv4 \"aws:amz:" + S3Region + ":s3\" --user \""
+                    + ak + ":" + sk + "\" \"" + url + "\"";
+                var psi = new System.Diagnostics.ProcessStartInfo
+                {
+                    FileName = CurlPath,
+                    Arguments = args,
+                    UseShellExecute = false,
+                    CreateNoWindow = true
+                };
+                var p = System.Diagnostics.Process.Start(psi);
+                if (p == null) return false;
+                p.WaitForExit();
+
+                string head = string.Empty;
+                try { if (File.Exists(bodyOut)) head = File.ReadAllText(bodyOut, new UTF8Encoding(false)); } catch { }
+                try { File.Delete(bodyOut); } catch { }
+
+                var code = HeadStatusCode(head);
+                Plugin.LogEvent("s3-bucket-probe", "bucket=" + bucket + " http=" + code);
+                return code == 200 || code == 403;
+            }
+            catch (Exception e)
+            {
+                Plugin.LogEvent("s3-bucket-probe-error", bucket + " " + e.GetType().Name + ": " + e.Message);
+                return false;
+            }
+        }
+
+        // 从 curl -I 的响应头文本里取最后一条状态码（跳过 100 Continue；读不到返回 0）。
+        private static int HeadStatusCode(string head)
+        {
+            try
+            {
+                if (string.IsNullOrWhiteSpace(head)) return 0;
+                var code = 0;
+                foreach (var raw in head.Split('\n'))
+                {
+                    var line = raw.Trim();
+                    if (!line.StartsWith("HTTP/", StringComparison.Ordinal)) continue;
+                    var space = line.IndexOf(' ');
+                    if (space < 0) continue;
+                    var rest = line.Substring(space + 1).Trim();
+                    var end = rest.IndexOf(' ');
+                    var digits = end >= 0 ? rest.Substring(0, end) : rest;
+                    int parsed;
+                    if (int.TryParse(digits, out parsed)) code = parsed;
+                }
+                return code;
+            }
+            catch { return 0; }
+        }
+
         // 读桶里的对象；不存在或其他错误返回 null。
         private static string S3Get(string key)
         {
@@ -1217,13 +1350,17 @@ namespace MaydayHostControl
         }
 
         // 读桶里的对象；不存在或其他错误返回 null，httpCode 带回真实状态码用于诊断。
-        private static string S3Get(string key, out int httpCode)
+        private static string S3Get(string key, out int httpCode) => S3Get(S3Bucket, key, out httpCode);
+
+        // 桶参数化版本（PlayerRegistry 读 players/players.json 用；internal 供跨类调用）。
+        // 注意：404（对象不存在）也返回 null，调用方按 httpCode 区分「正常不存在」与「网络/权限错误」。
+        internal static string S3Get(string bucket, string key, out int httpCode)
         {
             httpCode = 0;
             try
             {
                 string body;
-                CurlS3Code("GET", key, null, out body, out httpCode);
+                CurlS3Code(bucket, "GET", key, null, out body, out httpCode);
                 Plugin.LogEvent("s3-get", key + " http=" + httpCode + " bytes=" + (body == null ? 0 : body.Length));
                 if (!string.IsNullOrWhiteSpace(body)
                     && !body.TrimStart().StartsWith("<Error")
@@ -1250,9 +1387,17 @@ namespace MaydayHostControl
                 if (__result) return;
                 try
                 {
-                    if (!IsBlacklisted(steamId)) return;
+                    if (IsBlacklisted(steamId))
+                    {
+                        __result = true;
+                        Plugin.LogEvent("blacklist-reject", "steam=" + steamId);
+                        return;
+                    }
+                    // 踢出后的 5 分钟临时拒连：与黑名单共用这一个鉴权挂点（同为 SteamId 判定），
+                    // 名单只在内存里，过期由 IsTempKickBlocked 清理并自动放行。
+                    if (!Plugin.IsTempKickBlocked(steamId)) return;
                     __result = true;
-                    Plugin.LogEvent("blacklist-reject", "steam=" + steamId);
+                    Plugin.LogEvent("kick-reject", "steam=" + steamId);
                 }
                 catch (Exception e) { Plugin.LogEvent("blacklist-reject-error", e.Message); }
             }

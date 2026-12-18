@@ -49,10 +49,12 @@ namespace MaydayHostControl
         private static int GuiClosingFrame = -1;
         private static bool GuiLanguageRefreshPending;
 
-        // ---- Update check (GitHub tags) -------------------------------------
-        private const string UpdateRepoUrl = "https://github.com/ChEnLeo-7/Mayday-Host-Control";
-        private const string UpdateTagsUrl = "https://api.github.com/repos/ChEnLeo-7/Mayday-Host-Control/tags?per_page=100";
-        private const string UpdateReleasesUrl = "https://api.github.com/repos/ChEnLeo-7/Mayday-Host-Control/releases?per_page=30";
+        // ---- Update check (自有对象桶 mods/Mayday-Host-Control/) --------------
+        // 更新源已从 GitHub 换成自有 S3 桶：mods 桶 Mayday-Host-Control/ 文件夹，
+        // version.json 描述最新包、包与它同目录；S3 只能走 curl --aws-sigv4（见 ReportMod.cs）。
+        private const string UpdateBucket = "mods";
+        private const string UpdatePrefix = "Mayday-Host-Control/";
+        private const string UpdateVersionKey = UpdatePrefix + "version.json";
 
         private enum UpdateCheckStatus { NotChecked, Checking, UpToDate, Available, NoRelease, Failed, Downloading, Installed }
 
@@ -65,6 +67,10 @@ namespace MaydayHostControl
         private static string UpdateError = string.Empty;
         private static DateTime UpdateCheckedUtc;
         private static bool UpdateAutoCheckDone;
+        // 装完自动关游戏：install worker 置时间戳，主线程 OnUpdate 到点 Application.Quit()
+        //（与游戏主菜单退出同一路径，保存挂 Unity 退出事件）。
+        private static volatile bool UpdateQuitPending;
+        private static int UpdateQuitAtTick;
         private static volatile bool UpdateRefreshPending;
         private static bool LastHostImmediateReviveAvailable;
         private static RectTransform GuiContent;
@@ -90,9 +96,10 @@ namespace MaydayHostControl
             (NetworkClient.active && UIRoot.Instance != null && UIRoot.Instance.CurrentMode == UIRoot.Mode.Game);
         private static bool IsTabAvailable(int tab)
         {
-            if (CanConfigureNextRoom) return tab == 2 || tab == SettingsTabIndex;
+            // 帮助页是纯信息页（捐赠/说明），不含任何房主数据，三种会话都放行。
+            if (CanConfigureNextRoom) return tab == 2 || tab == SettingsTabIndex || tab == HelpTabIndex;
             if (CanUseHostPages) return true;
-            return tab == 0 || tab == SettingsTabIndex;
+            return tab == 0 || tab == SettingsTabIndex || tab == HelpTabIndex;
         }
         private static bool CurrentJoinAllowed => PanelOpenedForDefaults ? (DefaultRoomJoinable?.Value ?? true) : ManualJoinAllowed;
 
@@ -163,7 +170,9 @@ namespace MaydayHostControl
         private static TMP_Text OverviewFlightLegValue;
         private static TMP_Text OverviewMoneyValue;
 
-        private static readonly string[] GuiTabs = { "Overview", "Players", "Room", "Items", "Settings" };
+        // 页签索引：0 总览 / 1 玩家 / 2 房间 / 3 物品 / 4 设置 / 5 帮助（最后一栏新增）。
+        private static readonly string[] GuiTabs = { "Overview", "Players", "Room", "Items", "Settings", "Help" };
+        private const int HelpTabIndex = 5;
 
         private static class NativeInput
         {
@@ -498,8 +507,16 @@ namespace MaydayHostControl
                 UpdateRefreshPending = false;
                 if (GuiVisible && GuiTab == SettingsTabIndex) RebuildContent();
             }
+            // 自动安装完成后延时关游戏（与主菜单退出同一 Application.Quit 路径）。
+            if (UpdateQuitPending && unchecked(Environment.TickCount - UpdateQuitAtTick) >= 0)
+            {
+                UpdateQuitPending = false;
+                LogEvent("update-quit", "closing the game");
+                Application.Quit();
+            }
             TryInstallPauseMenuButton();
             TryInstallMainMenuHostButton();
+            GraffitiImport.Tick();
             if (GuiVisible)
             {
                 KeepCursorAvailableForPanel();
@@ -1172,7 +1189,8 @@ namespace MaydayHostControl
             GuiContent = itemsTab ? GuiItemsContent : GuiPageContent;
             GuiContentVisibility = GuiContent.GetComponent<CanvasGroup>();
             if (GuiContentVisibility == null) GuiContentVisibility = GuiContent.gameObject.AddComponent<CanvasGroup>();
-            SmoothListScroll.SetEnabled(GuiMainScroll, NetworkServer.activeHost && GuiTab == 1);
+            // 帮助页正文较长，超出视口时走同一条平滑滚轮（未启用时回落为原生滚动）。
+            SmoothListScroll.SetEnabled(GuiMainScroll, (NetworkServer.activeHost && GuiTab == 1) || GuiTab == HelpTabIndex);
             ItemGridScroll = null;
             ItemGridRoot = null;
             if (GuiContentVisibility != null)
@@ -1198,14 +1216,14 @@ namespace MaydayHostControl
 
             if (IsMemberSession)
             {
-                if (GuiTab != 0 && GuiTab != SettingsTabIndex)
+                if (GuiTab != 0 && GuiTab != SettingsTabIndex && GuiTab != HelpTabIndex)
                 {
                     NativeSettingsSection(GuiContent, Loc.T("Host permissions"));
                     NativeDisplayRow(GuiContent, Loc.T("Status"), Loc.T("Only available when hosting a room"), true);
                     return;
                 }
             }
-            else if (CanConfigureNextRoom && GuiTab != 2 && GuiTab != SettingsTabIndex)
+            else if (CanConfigureNextRoom && GuiTab != 2 && GuiTab != SettingsTabIndex && GuiTab != HelpTabIndex)
             {
                 NativeSettingsSection(GuiContent, Loc.T("Host permissions"));
                 NativeDisplayRow(GuiContent, Loc.T("Status"), Loc.T("Create a single-player or Steam room on this computer first."), true);
@@ -1219,6 +1237,7 @@ namespace MaydayHostControl
                 case 2: BuildRoom(); break;
                 case 3: BuildItems(); break;
                 case 4: BuildSettings(); break;
+                case HelpTabIndex: BuildHelp(); break;
             }
             RefreshRoomSaveButton();
             AdaptiveLayoutDirty = true;
@@ -1361,6 +1380,7 @@ namespace MaydayHostControl
             OverviewFlightLegValue = null;
             OverviewMoneyValue = null;
             NextOverviewRefreshTime = 0f;
+            GraffitiImport.StatusText = null;
         }
 
         private static TMP_Text AddOverviewMetricCard(Transform parent, string label, float valueSize, float flexibleWidth)
@@ -2023,6 +2043,13 @@ namespace MaydayHostControl
                     NativeBoolAction(KidnapMod.SetAllowKidnap));
                 KidnapMod.KidnapToggle.SetValue(KidnapMod.AllowKidnap, true);
                 ToggleVisual(KidnapMod.KidnapToggle);
+
+                // 允许赌场（会话级，服务端静态值，默认开）：关掉后任何人（含房主）站进赌场室内区域都会被自动传送到赌场门口。
+                var casinoControl = NewNativeSettingRow(GuiContent, "RoomCasino", Loc.T("Allow casino"), null, 64f);
+                CasinoAccess.CasinoToggle = UIF.Toggle(casinoControl, "RoomCasinoToggle", CasinoAccess.AllowCasino,
+                    NativeBoolAction(CasinoAccess.SetAllowCasino));
+                CasinoAccess.CasinoToggle.SetValue(CasinoAccess.AllowCasino, true);
+                ToggleVisual(CasinoAccess.CasinoToggle);
             }
 
             // 搜索：调用游戏自己的 Steam 大厅列表接口，看当前有多少房间在列、自己的房间在不在里面。
@@ -2373,6 +2400,40 @@ namespace MaydayHostControl
                 return Loc.T("Action failed: {0}", e.Message);
             }
         }
+        // ---- 帮助页（F8 面板最后一栏，第 6 个页签）--------------------------
+        // 捐赠正文：按需求原文一字不改，作为常量整段呈现（含段间空行与结尾署名）。
+        private const string HelpBodyText =
+@"大家好，
+
+我们是 Mayday Airways 的房主管理模组背后的一个小团队。无论你是在运营一个装了大量模组的房间，还是只想让朋友们稳定地连在同一个服务器里，我们的目标一直很简单：好用、稳定、免费。
+
+眼下我们最大的难题不在代码，而在账单。服务器租金持续上涨，靠我们自己掏腰包已经越来越吃力。每个月我们都要为托管付费，正是这些托管支撑着加载器的服务、更新分发和房间管理功能正常运行。
+
+所以，这里需要你的帮助。如果我们的工具为你省下过时间、让联机更顺畅，或者只是让游戏更好玩了一点，欢迎考虑一次性或定期捐赠，金额不限。所有款项都直接用于服务器租金和基础设施，别无他用。我们不设付费墙、不锁功能——捐赠完全自愿，所有功能对所有人永久免费。
+
+即使你无法捐赠，把项目分享给朋友和社区，对我们的帮助也远超你的想象。
+
+感谢你成为这件事的一部分。没有你们，我们走不到今天。
+
+—— mutterdeyu & ChEnLeo-7";
+
+        private const string HelpDonateUrl = "https://afdian.com/a/mutterdeyu?utm_source=copylink&utm_medium=link";
+
+        private static void BuildHelp()
+        {
+            NativeSettingsSection(GuiContent, Loc.T("Help"));
+            // 长正文沿用设置页说明文字的写法：wrap=true + UIF.LE，由 RefreshAdaptiveLayout 按最终宽度量高。
+            var body = NativeFlowText(GuiContent, "HelpBody", HelpBodyText, UITheme.SizeBody, UITheme.Ink,
+                TextAlignmentOptions.TopLeft, true);
+            UIF.LE(body.gameObject, -1f, -1f, 1f);
+            NativeButton(GuiContent, "SupportButton", Loc.T("Click to support us"), ButtonStyle.Primary,
+                360f, UITheme.ButtonHeight, () =>
+                {
+                    LogEvent("help", "open-donate");
+                    OpenExternalUrl(HelpDonateUrl);
+                });
+        }
+
         private static void BuildSettings()
         {
             NativeSettingsSection(GuiContent, Loc.T("Lobby browser"));
@@ -2388,11 +2449,18 @@ namespace MaydayHostControl
 
             NativeSettingsSection(GuiContent, Loc.T("Language"));
             var languageControl = NewNativeSettingRow(GuiContent, "PanelLanguage", Loc.T("Panel language"), null, 64f);
-            UIF.Selector(languageControl, "PanelLanguageSelector", (Loc.LanguageNames), Loc.CurrentIndex,
+            // 第 0 项 =「(游戏语言)」实时跟随游戏设置；其后 11 项为具体语言。
+            var languageOptions = new string[Loc.LanguageNames.Length + 1];
+            languageOptions[0] = "(" + Loc.T("Game language") + ")";
+            Array.Copy(Loc.LanguageNames, 0, languageOptions, 1, Loc.LanguageNames.Length);
+            UIF.Selector(languageControl, "PanelLanguageSelector", languageOptions, Loc.IsFollowGame ? 0 : Loc.CurrentIndex + 1,
                 NativeIntAction(index =>
                 {
-                    if (index < 0 || index >= Loc.LanguageCodes.Length || index == Loc.CurrentIndex) return;
-                    PanelLanguage.Value = Loc.LanguageCodes[index];
+                    var selected = index <= 0
+                        ? Loc.FollowGameCode
+                        : (index - 1 < Loc.LanguageCodes.Length ? Loc.LanguageCodes[index - 1] : Loc.FollowGameCode);
+                    if (selected == PanelLanguage.Value) return;
+                    PanelLanguage.Value = selected;
                     Settings.Save();
                     // Recreate on the next update, after this selector's callback has returned.
                     GuiLanguageRefreshPending = true;
@@ -2627,20 +2695,20 @@ namespace MaydayHostControl
             {
                 if (assetUrl.Length == 0)
                 {
-                    // 没有可直接安装的资产：只能打开下载页。
+                    // version.json 缺失或里面没有包：没有可安装的资产（更新源=自有对象桶）。
                     detail = Loc.T("No release published yet");
-                    try { Application.OpenURL(UpdateReleaseUrl.Length > 0 ? UpdateReleaseUrl : UpdateRepoUrl + "/releases"); } catch { }
                 }
                 else
                 {
                     var updatesDir = Path.Combine(BepInEx.Paths.GameRootPath, "Mods", "_updates");
                     Directory.CreateDirectory(updatesDir);
-                    var safeName = assetName.Length > 0 ? assetName : ("update-" + latest + ".zip");
+                    var safeName = assetName.Length > 0 ? assetName : ("update-" + latest + ".maydaymod");
                     var archive = Path.Combine(updatesDir, safeName);
                     if (File.Exists(archive)) { try { File.Delete(archive); } catch { } }
                     int code; long bytes;
-                    LogEvent("update-download", "url=" + assetUrl + " file=" + safeName);
-                    if (!ReportMod.HttpDownload(assetUrl, archive, out code, out bytes))
+                    // assetUrl 现在装的是对象 key（Mayday-Host-Control/xxx.maydaymod）
+                    LogEvent("update-download", "key=" + assetUrl + " file=" + safeName);
+                    if (!ReportMod.S3Download(UpdateBucket, assetUrl, archive, out code, out bytes))
                     {
                         detail = "HTTP " + code;
                     }
@@ -2662,6 +2730,12 @@ namespace MaydayHostControl
                 UpdateError = ok ? string.Empty : detail;
             }
             UpdateRefreshPending = true;
+            if (ok)
+            {
+                // 装成功：2.5 秒后主线程自动关游戏（换名交换即时生效，helper 路径也已拉起）。
+                UpdateQuitAtTick = Environment.TickCount + 2500;
+                UpdateQuitPending = true;
+            }
             LogEvent("update-install", "ok=" + ok + " latest=" + latest + " detail=" + (detail.Length > 0 ? detail : "-"));
         }
 
@@ -2702,8 +2776,37 @@ namespace MaydayHostControl
                 }
 
                 var backup = target + ".bak";
-                if (System.IO.File.Exists(target)) System.IO.File.Copy(target, backup, true);
-                System.IO.File.Copy(temp, target, true);
+                // 备份尽力而为：备份失败不该挡安装。
+                try { if (System.IO.File.Exists(target)) System.IO.File.Copy(target, backup, true); }
+                catch (Exception be) { LogEvent("update-backup", "failed " + be.GetType().Name); }
+
+                // 运行中的 DLL 被内存映射，直接覆盖会抛 IOException（"用户映射区域"）。
+                // 先试改名交换（Windows 允许重命名已映射的文件）；改名也失败就留 pending
+                // 文件交给 helper 等游戏退出后替换，随后本进程会自动关闭游戏。
+                var old = target + ".old";
+                try
+                {
+                    if (System.IO.File.Exists(old)) { try { System.IO.File.Delete(old); } catch { } }
+                    System.IO.File.Move(target, old);
+                    System.IO.File.Move(temp, target);
+                    LogEvent("update-swap", "mode=rename");
+                }
+                catch (Exception swapError)
+                {
+                    var pending = System.IO.Path.Combine(updatesDir, "pending-Mayday.HostControl.dll");
+                    try
+                    {
+                        if (System.IO.File.Exists(pending)) { try { System.IO.File.Delete(pending); } catch { } }
+                        System.IO.File.Move(temp, pending);
+                        SpawnUpdateHelper(pending, target);
+                        LogEvent("update-swap", "mode=helper detail=" + swapError.GetType().Name);
+                    }
+                    catch (Exception helperError)
+                    {
+                        detail = "swap failed: " + swapError.GetType().Name + ", helper failed: " + helperError.GetType().Name;
+                        return false;
+                    }
+                }
                 return true;
             }
             catch (Exception e)
@@ -2715,6 +2818,39 @@ namespace MaydayHostControl
             {
                 try { if (System.IO.File.Exists(temp)) System.IO.File.Delete(temp); } catch { }
             }
+        }
+
+        // 游戏运行中替换不了 DLL 时（文件被内存映射），写一个 helper 脚本：
+        // 等本游戏进程退出后完成 pending→target 的替换，随后本进程会自动关闭游戏。
+        private static void SpawnUpdateHelper(string pending, string target)
+        {
+            var helper = System.IO.Path.Combine(BepInEx.Paths.GameRootPath, "Mods", "_updates", "update-helper.ps1");
+            var script =
+                "param([string]$ProcName, [string]$Src, [string]$Dst)\r\n" +
+                "$deadline = (Get-Date).AddMinutes(10)\r\n" +
+                "while ((Get-Date) -lt $deadline) {\r\n" +
+                "    if (-not (Get-Process -Name $ProcName -ErrorAction SilentlyContinue)) { break }\r\n" +
+                "    Start-Sleep -Milliseconds 500\r\n" +
+                "}\r\n" +
+                "Start-Sleep -Milliseconds 800\r\n" +
+                "try {\r\n" +
+                "    if (Test-Path -LiteralPath $Src) {\r\n" +
+                "        $old = $Dst + '.old'\r\n" +
+                "        if (Test-Path -LiteralPath $old) { Remove-Item -LiteralPath $old -Force -ErrorAction SilentlyContinue }\r\n" +
+                "        if (Test-Path -LiteralPath $Dst) { Move-Item -LiteralPath $Dst -Destination $old -Force }\r\n" +
+                "        Move-Item -LiteralPath $Src -Destination $Dst -Force\r\n" +
+                "    }\r\n" +
+                "} catch { }\r\n";
+            System.IO.File.WriteAllText(helper, script, new System.Text.UTF8Encoding(false));
+            var psi = new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = "powershell.exe",
+                Arguments = "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File \"" + helper
+                    + "\" -ProcName MaydayAirways -Src \"" + pending + "\" -Dst \"" + target + "\"",
+                UseShellExecute = false,
+                CreateNoWindow = true
+            };
+            System.Diagnostics.Process.Start(psi);
         }
 
         private static string ReadPackagedVersion(string archive, string workDir)
@@ -2732,6 +2868,28 @@ namespace MaydayHostControl
             {
                 try { if (System.IO.File.Exists(manifest)) System.IO.File.Delete(manifest); } catch { }
             }
+        }
+
+        // 启动时清理上次更新的残留：改名交换留下的 .old，以及 helper 没跑成的 pending。
+        // （pending 若还存在说明上次的 helper 没完成，放弃本次更新，下次再检。）
+        internal static void CleanupUpdateLeftovers()
+        {
+            try
+            {
+                var target = ResolveInstalledAssemblyPath();
+                if (target != null)
+                {
+                    var old = target + ".old";
+                    if (System.IO.File.Exists(old)) System.IO.File.Delete(old);
+                }
+            }
+            catch { }
+            try
+            {
+                var pending = System.IO.Path.Combine(BepInEx.Paths.GameRootPath, "Mods", "_updates", "pending-Mayday.HostControl.dll");
+                if (System.IO.File.Exists(pending)) System.IO.File.Delete(pending);
+            }
+            catch { }
         }
 
         // 当前加载的程序集所在目录即包内 Mods 目录；MelonLoader 从字节加载，Location 可能为空，故兜底走固定包路径。
@@ -2801,72 +2959,39 @@ namespace MaydayHostControl
         {
             var status = UpdateCheckStatus.Failed;
             var latest = string.Empty;
-            var url = string.Empty;
-            var assetUrl = string.Empty;
+            var assetUrl = string.Empty;   // 现在装的是对象 key（Mayday-Host-Control/xxx.maydaymod）
             var assetName = string.Empty;
             var detail = string.Empty;
             try
             {
-                // 游戏内 TLS 不可用（裁剪版 Mono 缺 MonoSslStream），GitHub 一律走 system curl。
-                string tagsBody;
-                int tagsCode;
-                if (!ReportMod.HttpGetText(UpdateTagsUrl, out tagsBody, out tagsCode) || tagsBody.Length == 0)
+                // 更新源=自有对象桶：mods 桶 Mayday-Host-Control/version.json 描述最新包。
+                // 游戏内 TLS 不可用（裁剪版 Mono 缺 MonoSslStream），S3 一律走 system curl。
+                int code;
+                var body = ReportMod.S3Get(UpdateBucket, UpdateVersionKey, out code);
+                if (code == 404 || (code == 200 && (body == null || body.Length == 0)))
                 {
-                    detail = "HTTP " + tagsCode;
+                    status = UpdateCheckStatus.NoRelease;
+                    detail = "version.json not found";
+                }
+                else if (code != 200)
+                {
+                    detail = "HTTP " + code;
                 }
                 else
                 {
-                    var tags = JArray.Parse(tagsBody);
-                    foreach (var token in tags)
-                    {
-                        var tag = token as JObject;
-                        if (tag == null) continue;
-                        var version = ExtractVersion((string)tag["name"]);
-                        if (version.Length == 0) continue;
-                        if (latest.Length == 0 || CompareVersions(version, latest) > 0) latest = version;
-                    }
-                    if (latest.Length == 0)
+                    var root = JObject.Parse(body);
+                    latest = ExtractVersion((string)root["version"]);
+                    var file = System.IO.Path.GetFileName((((string)root["file"]) ?? string.Empty).Trim());
+                    if (latest.Length == 0 || file.Length == 0)
                     {
                         status = UpdateCheckStatus.NoRelease;
+                        detail = "bad version.json";
                     }
                     else
                     {
                         status = CompareVersions(latest, Version) > 0 ? UpdateCheckStatus.Available : UpdateCheckStatus.UpToDate;
-                        // 找同 tag 的 release：拿可直接安装的资产 + 下载页兜底。
-                        string releasesBody;
-                        int releasesCode;
-                        if (ReportMod.HttpGetText(UpdateReleasesUrl, out releasesBody, out releasesCode) && releasesBody.Length > 0)
-                        {
-                            var releases = JArray.Parse(releasesBody);
-                            foreach (var token in releases)
-                            {
-                                var release = token as JObject;
-                                if (release == null) continue;
-                                if (ExtractVersion((string)release["tag_name"]) != latest) continue;
-                                var html = (string)release["html_url"] ?? string.Empty;
-                                if (IsAllowedReleaseUrl(html)) url = html;
-                                var assets = release["assets"] as JArray;
-                                if (assets != null)
-                                {
-                                    foreach (var assetToken in assets)
-                                    {
-                                        var asset = assetToken as JObject;
-                                        if (asset == null) continue;
-                                        var candidateName = (string)asset["name"] ?? string.Empty;
-                                        var candidateUrl = (string)asset["browser_download_url"] ?? string.Empty;
-                                        if (!IsAllowedAssetUrl(candidateUrl)) continue;
-                                        if (!candidateName.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)
-                                            && !candidateName.EndsWith(".maydaymod", StringComparison.OrdinalIgnoreCase)
-                                            && !candidateName.EndsWith(".mamod", StringComparison.OrdinalIgnoreCase)) continue;
-                                        assetUrl = candidateUrl;
-                                        assetName = candidateName;
-                                        break;
-                                    }
-                                }
-                                break;
-                            }
-                        }
-                        if (url.Length == 0) url = UpdateRepoUrl + "/releases/tag/" + latest;
+                        assetUrl = UpdatePrefix + file;
+                        assetName = file;
                     }
                 }
             }
@@ -2880,51 +3005,49 @@ namespace MaydayHostControl
             {
                 UpdateStatus = status;
                 UpdateLatestVersion = latest;
-                UpdateReleaseUrl = url;
                 UpdateAssetUrl = assetUrl;
                 UpdateAssetName = assetName;
                 UpdateError = detail;
                 UpdateCheckedUtc = DateTime.UtcNow;
             }
             UpdateRefreshPending = true;
-            LogEvent("update-check", "status=" + status + " latest=" + (latest.Length > 0 ? latest : "-") + " asset=" + (assetName.Length > 0 ? assetName : "-") + " checkedUtc=" + UpdateCheckedUtc.ToString("O"));
+            LogEvent("update-check", "status=" + status + " latest=" + (latest.Length > 0 ? latest : "-") + " key=" + (assetUrl.Length > 0 ? assetUrl : "-") + " checkedUtc=" + UpdateCheckedUtc.ToString("O"));
         }
 
         private static string ExtractVersion(string raw)
         {
             if (string.IsNullOrEmpty(raw)) return string.Empty;
-            var match = System.Text.RegularExpressions.Regex.Match(raw, @"\d+\.\d+\.\d+");
+            // 任意段数（1.2.1 与 1.2.1.1 都要整段取出，旧的三段正则会把 1.2.1.1 截成 1.2.1）
+            var match = System.Text.RegularExpressions.Regex.Match(raw, @"\d+(?:\.\d+)+");
             return match.Success ? match.Value : string.Empty;
         }
 
-        private static bool IsAllowedReleaseUrl(string url)
-        {
-            return !string.IsNullOrEmpty(url)
-                && url.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
-                && url.StartsWith(UpdateRepoUrl + "/releases/", StringComparison.OrdinalIgnoreCase);
-        }
-
-        private static bool IsAllowedAssetUrl(string url)
-        {
-            return !string.IsNullOrEmpty(url)
-                && url.StartsWith(UpdateRepoUrl + "/releases/download/", StringComparison.OrdinalIgnoreCase);
-        }
-
+        // 版本按点分段逐段比较，支持任意段数（1.2.1 vs 1.2.1.1）。
         private static int CompareVersions(string left, string right)
         {
-            if (!TryParseVersion(left, out var lm, out var ln, out var lp)) return -1;
-            if (!TryParseVersion(right, out var rm, out var rn, out var rp)) return 1;
-            if (lm != rm) return lm.CompareTo(rm);
-            if (ln != rn) return ln.CompareTo(rn);
-            return lp.CompareTo(rp);
+            var lp = SplitVersion(left);
+            var rp = SplitVersion(right);
+            var n = Math.Max(lp.Length, rp.Length);
+            for (var i = 0; i < n; i++)
+            {
+                var a = i < lp.Length ? lp[i] : 0;
+                var b = i < rp.Length ? rp[i] : 0;
+                if (a != b) return a.CompareTo(b);
+            }
+            return 0;
         }
 
-        private static bool TryParseVersion(string value, out int major, out int minor, out int patch)
+        private static int[] SplitVersion(string value)
         {
-            major = minor = patch = 0;
-            if (string.IsNullOrEmpty(value)) return false;
+            if (string.IsNullOrEmpty(value)) return Array.Empty<int>();
             var parts = value.Split('.');
-            return parts.Length == 3 && int.TryParse(parts[0], out major) && int.TryParse(parts[1], out minor) && int.TryParse(parts[2], out patch);
+            var nums = new List<int>(parts.Length);
+            foreach (var part in parts)
+            {
+                int n;
+                nums.Add(int.TryParse(part, out n) ? n : 0);
+            }
+            return nums.ToArray();
         }
 
         private static void RunPanelAction(Func<string> action) => RunPanelAction(action, false);
@@ -2954,7 +3077,7 @@ namespace MaydayHostControl
             try { Mayday.Notify.Local(GuiStatus, Mayday.NotifyKind.Info, new object[0]); } catch { }
         }
 
-        private static void NativeDisplayRow(Transform parent, string label, string value, bool wrap = false, bool danger = false)
+        private static UIText NativeDisplayRow(Transform parent, string label, string value, bool wrap = false, bool danger = false)
         {
             var row = UIF.Row(parent, "DisplayRow." + label, 64f, 14f, UIF.Pad(10, 6, 0, 0));
             var labelText = NativeFlowText(row, "Label", label ?? string.Empty, UITheme.SizeBody,
@@ -2964,13 +3087,15 @@ namespace MaydayHostControl
             var valueText = NativeFlowText(row, "Value", value ?? string.Empty, UITheme.SizeBody,
                 danger ? UITheme.Red : UITheme.InkSoft, TextAlignmentOptions.Right, wrap);
             UIF.LE(valueText.gameObject, -1f, 64f, 1f, 0f, 360f, 36f);
+            return valueText;
         }
 
         private static void LayoutLocalizedTabs(Transform parent)
         {
             if (GuiNavButtons == null) return;
-            var visible = PanelOpenedForDefaults ? new[] { 2, 4 } : IsMemberSession
-                ? new[] { 0, SettingsTabIndex } : Enumerable.Range(0, GuiNavButtons.Length).ToArray();
+            // 帮助页是纯信息页：建房配置 / 房内成员 / 房主三种会话都显示。
+            var visible = PanelOpenedForDefaults ? new[] { 2, 4, HelpTabIndex } : IsMemberSession
+                ? new[] { 0, SettingsTabIndex, HelpTabIndex } : Enumerable.Range(0, GuiNavButtons.Length).ToArray();
             for (var i = 0; i < GuiNavButtons.Length; i++)
                 if (GuiNavButtons[i] != null) GuiNavButtons[i].gameObject.SetActive(visible.Contains(i));
         }

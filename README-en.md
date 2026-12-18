@@ -2,12 +2,27 @@
 
 > Host-side enhancement mod for Mayday Airways: room settings, player moderation, reports & blacklist, item and leg tooling — all in one panel.
 
-![version](https://img.shields.io/badge/version-1.2.1-1f6feb)
+![version](https://img.shields.io/badge/version-1.2.2-1f6feb)
 ![game](https://img.shields.io/badge/game-Mayday%20Airways-0ea5e9)
 ![loader](https://img.shields.io/badge/MelonLoader-0.7.x-8b5cf6)
 ![license](https://img.shields.io/badge/license-MIT-22c55e)
 
 **Other languages:** [中文](README.md)
+
+---
+
+## What's new in 1.2.2
+
+- **Purchase lock**: a new **Block purchases / Allow purchases** button on every player card; a blocked player cannot buy supplies in the shop or upgrade the plane's skills. The interception happens at the server-side spending entry — the original logic never runs (no money taken, no goods issued) — covering all four money paths (supply shelf, checkout counter, auto-sell area and the skill tree); blocked players see a big white message "You don't have permission to shop or upgrade" (once per player every 15 seconds).
+- **Not intercepted**: tips, the casino, the host dev console's free purchases, refunds and rebates pass through as usual.
+- **Session-only list**: the blocklist is never persisted and is cleared automatically when the room starts or stops; every toggle and denial is written to the server log (`shop-block` / `shop-allow` / `shop-deny` / `shop-notice`).
+- **Allow casino**: a new **Allow casino** toggle (on by default) in the Gameplay section of the room page. When it is turned off, any player — including the host — who walks into the casino's interior is automatically teleported to the casino doorway by the server (the game's own `CasinoHall` door spot); players may re-enter after leaving. The check and the teleport run entirely on the server, so clients do not need the mod installed. The toggle and each teleport are written to the server log (`casino-toggle` / `casino-tp` / `casino-notice`), teleported players see a big white message "The casino is closed" (once globally every 15 seconds), and a 3-second per-player cooldown prevents teleport loops.
+- **Kick button**: a new **Kick** action on each remote player's card disconnects that player immediately and rejects any rejoin for the next 5 minutes. The rejoin check shares the connection-auth hook used by blacklist enforcement (keyed by SteamId) and lives in memory only — it expires and clears itself, nothing is persisted. The disconnect goes through the native kick path with a raw connection drop as fallback, logged as `kick` / `kick-reject`.
+- **Ban disconnects too**: the 1.2.1 **Ban** action now also disconnects the player right after the local blacklist is written and the report window opens (if they had already left, the toast confirms "already offline"); submitting the report reports the disconnect outcome back (`ban-disconnect`).
+- **Plane graffiti**: a new **Plane graffiti** section on the overview page (host only): **Import image** takes the newest PNG/JPG from the `Mods\Graffiti\` folder in the game directory and converts it into native drawing strokes on the plane (colors and placement decided server-side); **Text graffiti** draws typed text straight onto the plane; **Clear graffiti** removes every injected stroke and restores the replaced sticker; progress and results show in the status row.
+- **Placement**: the last vanilla sticker on the plane is the anchor (shape, fuselage side and position follow that sticker); with no sticker it falls back to the fuselage side center. Strokes go through the official drawing channel — the same append + broadcast the server itself uses, throttled to at most 100 strokes / 32 KB per frame; at save time the mod temporarily filters the injected strokes out, so a plane reload clears the graffiti naturally — the save is never polluted.
+- **Budget guard**: the vanilla hard cap is 2000 strokes / 64 KB with 300 strokes / 8 KB reserved for the player; when space runs low it downsamples automatically and reports "Not enough space for graffiti (N left)".
+- **Locales**: 471 keys across 11 languages.
 
 ---
 
@@ -28,6 +43,7 @@
 
 ## Table of contents
 
+- [What's new in 1.2.2](#whats-new-in-122)
 - [What's new in 1.2.1](#whats-new-in-121)
 - [Features](#features)
 - [Installation](#installation)
@@ -72,6 +88,7 @@
 - Per player: teleport, view profile, add friend, ban, report
 - **Ban**: writes the player into the local blacklist immediately and opens the report window
 - **Captain / Crew**: toggles the player's cockpit permission (defaults to crew, who cannot fly; the host is always the captain)
+- **Block purchases / Allow purchases**: toggles the player's shop & plane-upgrade permission (the server refuses the charge outright and shows a big white message; the list is session-only and cleared when the room starts or stops)
 - Bulk actions: bring everyone to the host, kick everyone
 - Report window: pick a reason (cheating / room bombing / griefing with noise / trolling); choose report-only or report-and-ban
 - Blacklist manager: list, add, remove, source tags (local / synced / local & synced), manual sync trigger
@@ -187,7 +204,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\package.ps1 `
   -Game "D:\Program Files\steam\steamapps\common\Mayday Airways"
 ```
 
-Output: `dist\Mayday-Host-Control-1.2.1.maydaymod`
+Output: `dist\Mayday-Host-Control-1.2.1.1.maydaymod`
 
 > Save all `.ps1` files as **UTF-8 with BOM**; otherwise Windows PowerShell 5.1 parses them as GBK and mangles non-ASCII text.
 

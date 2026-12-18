@@ -17,6 +17,9 @@ namespace MaydayHostControl
         private static bool ReportKickAfterSubmit = true;
         // 打开窗口前已通过「拉黑」按钮写入黑名单：提交举报时用所选原因更新该条目。
         private static bool ReportBlockedOnOpen;
+        // 拉黑入口打开时的断开结果（Disconnect* 常量，见 PlayerModeration）：
+        // 0=未处理 1=已断开 2=打开时已离线 3=断开失败。提交举报时据此向房主确认。
+        private static int BlacklistDisconnectState;
 
         internal static void OpenReportWindow(ulong steamId, string displayName) =>
             OpenReportWindow(steamId, displayName, true, false);
@@ -24,11 +27,13 @@ namespace MaydayHostControl
         internal static void OpenReportOnlyWindow(ulong steamId, string displayName) =>
             OpenReportWindow(steamId, displayName, false, false);
 
-        // 玩家页「拉黑」入口：先写本地黑名单（立即生效），再弹举报窗口；不踢人，
-        // 与在线名单同语义 —— 此后连接鉴权直接拒绝该玩家。
+        // 玩家页「拉黑」入口：先写本地黑名单（立即生效），再强制断开其连接（若已断开则记录状态），
+        // 最后弹举报窗口。此后连接鉴权直接拒绝该玩家（与在线名单同语义）。
         internal static void OpenBlockedReportWindow(ulong steamId, string displayName)
         {
             ReportMod.AddBlacklist(steamId, displayName, "手动拉黑");
+            // 拉黑即断开：先登记结果，提交举报时再向房主回执（已断开 / 当时已离线）。
+            BlacklistDisconnectState = DisconnectManagedPlayer(steamId);
             OpenReportWindow(steamId, displayName, false, true);
         }
 
@@ -58,10 +63,14 @@ namespace MaydayHostControl
                 TextAlignmentOptions.Left, 28f, 20f, 704f, 48f, false);
             NativeText(card, "Target", ReportTargetName, UITheme.SizeBody, UITheme.InkSoft,
                 TextAlignmentOptions.Left, 28f, 70f, 704f, 34f, false);
+            // 拉黑入口打开时就已断开连接，提示语要与实际行为一致（否则文案说「玩家仍在房间里」）。
+            var promptKey = kickAfter
+                ? "Pick a reason. The player is kicked and blacklisted either way."
+                : blocked
+                    ? "Pick a reason. The player has been blacklisted and disconnected."
+                    : "Pick a reason. Only a report is sent; the player stays in the room.";
             NativeText(card, "Prompt",
-                Loc.T(kickAfter
-                    ? "Pick a reason. The player is kicked and blacklisted either way."
-                    : "Pick a reason. Only a report is sent; the player stays in the room."),
+                Loc.T(promptKey),
                 UITheme.SizeSmall, UITheme.InkSoft, TextAlignmentOptions.Left, 28f, 108f, 704f, 32f, true);
 
             var y = 150f;
@@ -93,6 +102,10 @@ namespace MaydayHostControl
             var steamId = ReportTargetSteamId;
             var name = ReportTargetName;
             var kickAfter = ReportKickAfterSubmit;
+            // 打开拉黑窗口时记下的断开结果（见 OpenBlockedReportWindow）：本条举报处理完即清，
+            // 不会影响下一次拉黑的回执。
+            var disconnectState = BlacklistDisconnectState;
+            BlacklistDisconnectState = DisconnectPending;
             CloseReportWindow();
             if (steamId == 0) return Loc.T("Player is no longer online");
 
@@ -126,6 +139,10 @@ namespace MaydayHostControl
             {
                 // 拉黑入口：用所选举报原因更新黑名单条目（AddBlacklist 同 ID 覆盖）。
                 ReportMod.AddBlacklist(steamId, name, reason);
+                // 断开是在点「拉黑」时做的；若当时没断成功（或还没处理），提交时补一次，
+                // 保证「拉黑 + 强制断开」两件事最终都完成。
+                if (disconnectState == DisconnectPending || disconnectState == DisconnectFailed)
+                    disconnectState = DisconnectManagedPlayer(steamId);
             }
             // 仅举报模式：不写黑名单、不踢人，只提交举报。
 
@@ -160,10 +177,20 @@ namespace MaydayHostControl
                     + " key=" + reject + " mode=" + mode);
                 return Loc.T(reject);
             }
-            LogEvent("blacklist-report", "steam=" + steamId + " reason=" + reason + " kicked=" + kicked + " mode=" + mode);
-            return kickAfter || ReportBlockedOnOpen
-                ? Loc.T("Blacklisted {0} ({1})", name, reason)
-                : Loc.T("Reported {0} ({1})", name, reason);
+            LogEvent("blacklist-report", "steam=" + steamId + " reason=" + reason + " kicked=" + kicked + " mode=" + mode + " disconnect=" + disconnectState);
+            if (kickAfter) return Loc.T("Blacklisted {0} ({1})", name, reason);
+            if (ReportBlockedOnOpen)
+            {
+                // 拉黑回执：把断开结果一并告诉房主 —— 本模组已断开 / 打开时已离线 / 断开失败。
+                if (disconnectState == DisconnectDone)
+                    return Loc.T("Blacklisted {0} ({1}) and disconnected", name, reason);
+                if (disconnectState == DisconnectOffline)
+                    return Loc.T("Blacklisted {0} ({1}); player was already offline", name, reason);
+                if (disconnectState == DisconnectFailed)
+                    return Loc.T("Blacklisted {0} ({1}); failed to disconnect", name, reason);
+                return Loc.T("Blacklisted {0} ({1})", name, reason);
+            }
+            return Loc.T("Reported {0} ({1})", name, reason);
         }
     }
 }

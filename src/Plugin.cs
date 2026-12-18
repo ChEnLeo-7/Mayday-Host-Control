@@ -12,7 +12,7 @@ using HarmonyLib;
 using Mirror;
 using UnityEngine;
 
-[assembly: MelonInfo(typeof(MaydayHostControl.Plugin), "更好的房主管理", "1.2.1", "Mayday Host Control")]
+[assembly: MelonInfo(typeof(MaydayHostControl.Plugin), "更好的房主管理", "1.2.1.1", "Mayday Host Control")]
 
 namespace MaydayHostControl
 {
@@ -20,7 +20,7 @@ namespace MaydayHostControl
     {
         public const string Guid = "local.mayday.hostcontrol";
         public const string Name = "更好的房主管理";
-        public const string Version = "1.2.1";
+        public const string Version = "1.2.2";
 
         internal static ManualLogSource Log;
         internal static bool DebugLoggingEnabled = false;
@@ -159,17 +159,14 @@ namespace MaydayHostControl
 
         private static string CurrentGameVersion = string.Empty;
 
-        private static string DetectGameLanguage()
+        // 游戏语言变化事件 → 若模组处于「跟随游戏语言」模式，下一帧整壳重建，实现实时切换。
+        private static void OnGameLanguageChanged()
         {
-            // 优先跟随游戏自身语言（Mayday.Loc.Lang），取不到再退回系统语言。
             try
             {
-                var gameLanguage = Mayday.Loc.Lang;
-                if (Loc.TryNormalizeLanguage(gameLanguage, out var normalized)) return normalized;
+                if (Loc.IsFollowGame) GuiLanguageRefreshPending = true;
             }
             catch { }
-            try { return Loc.FromSystemLanguage(Application.systemLanguage.ToString()); }
-            catch { return "en"; }
         }
 
         public override void OnInitializeMelon()
@@ -177,8 +174,16 @@ namespace MaydayHostControl
             Log = new ManualLogSource(Name);
             Settings = new ConfigFile("MaydayHostControl");
             try { CurrentGameVersion = Application.version.ToString(); } catch { CurrentGameVersion = string.Empty; }
-            var detectedGameLanguage = DetectGameLanguage();
-            PanelLanguage = Settings.Bind("General", "Language", detectedGameLanguage, "Host Control interface language; change in Settings.");
+            PanelLanguage = Settings.Bind("General", "Language", Loc.FollowGameCode, "Host Control interface language ('game' = follow the game language); change in Settings.");
+            // 一次性迁移：旧默认值在游戏设置加载前探测，几乎总落成 en；统一改为「跟随游戏语言」。
+            var languageFollowMigrated = Settings.Bind("General", "LanguageFollowMigrated", false, "One-time migration to the game-language follow option.");
+            if (!languageFollowMigrated.Value)
+            {
+                PanelLanguage.Value = Loc.FollowGameCode;
+                languageFollowMigrated.Value = true;
+                try { Settings.Save(); } catch { }
+            }
+            try { Mayday.Loc.OnLanguageChanged += OnGameLanguageChanged; } catch { }
             HideLockedLobbies = Settings.Bind("General", "HideLockedLobbies", false, "在房间列表里隐藏带密码的房间。");
             LobbyListFilter.HideLocked = HideLockedLobbies.Value;
             OpenPanelKey = Settings.Bind("General", "OpenPanelKey", "F8", "Host Control shortcut; change in Settings.");
@@ -217,8 +222,12 @@ namespace MaydayHostControl
             SessionId = System.Guid.NewGuid().ToString("N");
             LogEvent("plugin-load", "version=" + Version + " game=" + Application.version + " loader=MelonLoader gui=GameUI");
             LoadPlayerTags();
+            // 更新残留清理：删上次改名交换留下的 .old 与 helper 没跑完的 pending。
+            CleanupUpdateLeftovers();
             // 在线黑名单：启动时后台拉一次，之后游戏内每 10 分钟刷新。
             ReportMod.SyncOnlineBlacklistAsync();
+            // 玩家注册：每会话后台跑一次，GET players.json 比对后按需 upsert（幂等，无本地标记文件）。
+            PlayerRegistry.TryRegisterOnSessionStart();
             // 建房后无条件重推一次搜索标签；等大厅真正建好再跑，避免 Lobby 还没 IsValid。
             try
             {

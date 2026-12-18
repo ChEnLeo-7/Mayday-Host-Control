@@ -13,7 +13,60 @@ namespace MaydayHostControl
         internal static readonly string[] LanguageCodes = { "zh-CN", "en", "fr", "de", "es", "pt-BR", "tr", "ru", "ja", "ko", "pl" };
         internal static readonly string[] LanguageNames = { "简体中文", "English", "Français", "Deutsch", "Español", "Português (Brasil)", "Türkçe", "Русский", "日本語", "한국어", "Polski" };
         private static readonly Dictionary<string, Dictionary<string, string>> Tables = LoadTables();
-        internal static int CurrentIndex => Math.Max(0, Array.IndexOf(LanguageCodes, Plugin.PanelLanguage?.Value ?? "en"));
+        // 「跟随游戏语言」哨兵值：存进 PanelLanguage，在语言选择器里显示为第 0 项。
+        internal const string FollowGameCode = "game";
+
+        // 游戏语言码是 Steam 风格（schinese/brazilian/koreana…），映射到模组语言码。
+        private static readonly Dictionary<string, string> GameLanguageMap = new(StringComparer.OrdinalIgnoreCase)
+        {
+            ["en"] = "en", ["tr"] = "tr", ["schinese"] = "zh-CN", ["russian"] = "ru", ["spanish"] = "es",
+            ["brazilian"] = "pt-BR", ["german"] = "de", ["french"] = "fr", ["japanese"] = "ja",
+            ["koreana"] = "ko", ["polish"] = "pl", ["zh-CN"] = "zh-CN", ["pt-BR"] = "pt-BR"
+        };
+
+        /// <summary>是否处于「跟随游戏语言」模式（未配置或哨兵值都算）。</summary>
+        internal static bool IsFollowGame
+        {
+            get
+            {
+                var stored = Plugin.PanelLanguage?.Value;
+                return string.IsNullOrWhiteSpace(stored) || stored == FollowGameCode;
+            }
+        }
+
+        /// <summary>游戏当前语言（Mayday.Loc.Lang）映射后的模组语言码；取不到退回系统语言。</summary>
+        internal static string GameLanguageCode
+        {
+            get
+            {
+                try
+                {
+                    var raw = Mayday.Loc.Lang;
+                    if (!string.IsNullOrWhiteSpace(raw))
+                    {
+                        raw = raw.Trim();
+                        if (GameLanguageMap.TryGetValue(raw, out var mapped)) return mapped;
+                        if (TryNormalizeLanguage(raw, out var normalized)) return normalized;
+                    }
+                }
+                catch { }
+                try { return FromSystemLanguage(UnityEngine.Application.systemLanguage.ToString()); }
+                catch { return "en"; }
+            }
+        }
+
+        /// <summary>实际生效的语言码：配置了具体语言就用它，否则实时跟随游戏语言。</summary>
+        internal static string EffectiveCode
+        {
+            get
+            {
+                if (IsFollowGame) return GameLanguageCode;
+                if (TryNormalizeLanguage(Plugin.PanelLanguage.Value, out var normalized)) return normalized;
+                return GameLanguageCode; // 配置值非法时兜底跟随游戏
+            }
+        }
+
+        internal static int CurrentIndex => Math.Max(0, Array.IndexOf(LanguageCodes, EffectiveCode));
         internal static bool TryNormalizeLanguage(string value, out string code)
         {
             code = null;
